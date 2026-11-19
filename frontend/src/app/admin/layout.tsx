@@ -57,7 +57,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             <span>เซสชันของคุณจะหมดอายุในไม่ช้า กรุณาบันทึกงานและเข้าสู่ระบบใหม่</span>
           </div>
         )}
-        <main className="flex-1 overflow-y-auto p-4 lg:p-6">{children}</main>
+        <main className="flex-1 overflow-y-auto p-4 lg:p-6 flex flex-col">
+          <div className="flex-1">{children}</div>
+          <footer className="mt-6 pt-4 border-t border-[#E5E5E5] text-center text-xs text-[#6A6D70]">
+            © Pumpkin Corporation Company Limited | Bangkok 2026
+          </footer>
+        </main>
       </div>
     </div>
   )
