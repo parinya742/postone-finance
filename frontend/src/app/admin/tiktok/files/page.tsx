@@ -2,10 +2,13 @@
 
 import api from '@/lib/api'
 import { TikTokTransactionFile, TikTokShop, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Search, Lock, FileSpreadsheet, ExternalLink, CheckCircle2 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 function fmtDate(d: string | null) {
   if (!d) return '—'
@@ -24,10 +27,83 @@ function fmtBytes(bytes: number | null) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+type RP = ICellRendererParams<TikTokTransactionFile>
+
+function ShopCell({ data }: RP) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5">
+      <p className="font-medium text-slate-800">{data.shop_name}</p>
+      {data.shops_code && <span className="font-mono text-rose-600">{data.shops_code}</span>}
+    </div>
+  )
+}
+
+function SignedAmountCell({ value }: ICellRendererParams<TikTokTransactionFile, number | null>) {
+  if (value == null) return '—'
+  return <span className={`font-semibold ${value < 0 ? 'text-red-600' : 'text-green-700'}`}>{fmtNum(value, 2)}</span>
+}
+
+function RowCountCell({ value }: ICellRendererParams<TikTokTransactionFile, number | null>) {
+  if (value == null) return '—'
+  return <span className="font-semibold text-slate-700">{fmtNum(value)}</span>
+}
+
+function ModeCell({ value }: ICellRendererParams<TikTokTransactionFile, string | null>) {
+  if (!value) return '—'
+  return <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded font-mono">{value}</span>
+}
+
+function StatusCell({ value }: ICellRendererParams<TikTokTransactionFile, string | null>) {
+  if (value === 'completed') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-green-50 text-green-700 rounded-full font-medium">
+        <CheckCircle2 className="w-3.5 h-3.5" />
+        สำเร็จ
+      </span>
+    )
+  }
+  return <span className="px-2.5 py-1 bg-slate-100 text-slate-600 rounded-full font-medium">{value ?? '—'}</span>
+}
+
+function ActionsCell({ data }: RP) {
+  if (!data?.s3_url) return null
+  return (
+    <a
+      href={data.s3_url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors inline-flex"
+      title="ดาวน์โหลดไฟล์"
+    >
+      <ExternalLink className="w-4 h-4" />
+    </a>
+  )
+}
+
+const columnDefs: ColDef<TikTokTransactionFile>[] = [
+  { field: 'id', headerName: 'ID', width: 80, cellClass: 'text-slate-500 text-center' },
+  { field: 'shop_name', headerName: 'ร้านค้า', width: 180, autoHeight: true, cellRenderer: ShopCell },
+  { field: 'file_name', headerName: 'ชื่อไฟล์', pinned: 'left', width: 240, cellClass: 'font-mono text-slate-700', tooltipField: 'file_name' },
+  {
+    colId: 'date_range', headerName: 'ช่วงวันที่', width: 200, cellClass: 'font-mono text-slate-600',
+    valueGetter: (p) => (p.data?.start_date && p.data.end_date ? `${p.data.start_date} → ${p.data.end_date}` : null),
+  },
+  { field: 'row_count', headerName: 'จำนวนแถว', width: 110, type: 'rightAligned', cellRenderer: RowCountCell },
+  { field: 'total_revenue', headerName: 'รายได้ (฿)', width: 130, type: 'rightAligned', cellRenderer: SignedAmountCell },
+  { field: 'total_settlement', headerName: 'Settlement (฿)', width: 140, type: 'rightAligned', cellRenderer: SignedAmountCell },
+  { field: 'file_size_bytes', headerName: 'ขนาดไฟล์', width: 110, type: 'rightAligned', cellClass: 'text-slate-500', valueFormatter: (p) => fmtBytes(p.value ?? null) },
+  { field: 'report_mode', headerName: 'Mode', width: 120, cellClass: 'text-center', cellRenderer: ModeCell },
+  { field: 'status', headerName: 'สถานะ', width: 130, cellClass: 'text-center', cellRenderer: StatusCell },
+  { field: 'created_at', headerName: 'สร้างเมื่อ', width: 150, cellClass: 'text-slate-400', valueFormatter: (p) => fmtDate(p.value ?? null) },
+  { colId: 'actions', headerName: '', width: 70, pinned: 'right', sortable: false, resizable: false, cellRenderer: ActionsCell },
+]
+
 export default function TikTokFilesPage() {
   const { can } = useAuth()
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [perPage, setPerPage] = useState(20)
   const [shopName, setShopName] = useState('')
 
   const { data: shopsData } = useQuery<PaginatedResponse<TikTokShop>>({
@@ -36,13 +112,14 @@ export default function TikTokFilesPage() {
     enabled: can('tiktok-files.view'),
   })
 
-  const { data, isLoading } = useQuery<PaginatedResponse<TikTokTransactionFile>>({
-    queryKey: ['tiktok-files', search, page, shopName],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<TikTokTransactionFile>>({
+    queryKey: ['tiktok-files', search, page, perPage, shopName],
     queryFn: () =>
       api.get('/tiktok/files', {
-        params: { search, page, per_page: 20, shop_name: shopName || undefined },
+        params: { search, page, per_page: perPage, shop_name: shopName || undefined },
       }).then((r) => r.data),
     enabled: can('tiktok-files.view'),
+    placeholderData: keepPreviousData,
   })
 
   if (!can('tiktok-files.view')) {
@@ -101,134 +178,23 @@ export default function TikTokFilesPage() {
         )}
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-        <table className="w-full text-sm min-w-[1000px]">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">ID</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">ร้านค้า</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">ชื่อไฟล์</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">ช่วงวันที่</th>
-              <th className="text-right px-5 py-3 font-medium text-slate-600">จำนวนแถว</th>
-              <th className="text-right px-5 py-3 font-medium text-slate-600">รายได้ (฿)</th>
-              <th className="text-right px-5 py-3 font-medium text-slate-600">Settlement (฿)</th>
-              <th className="text-right px-5 py-3 font-medium text-slate-600">ขนาดไฟล์</th>
-              <th className="text-center px-5 py-3 font-medium text-slate-600">Mode</th>
-              <th className="text-center px-5 py-3 font-medium text-slate-600">สถานะ</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">สร้างเมื่อ</th>
-              <th className="px-5 py-3" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {isLoading ? (
-              [...Array(6)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(11)].map((_, j) => (
-                    <td key={j} className="px-5 py-4">
-                      <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={11} className="px-5 py-12 text-center text-slate-400">
-                  <FileSpreadsheet className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  ไม่พบไฟล์ส่งออก
-                </td>
-              </tr>
-            ) : (
-              items.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                  <td className="px-5 py-4 text-xs text-slate-500 text-center">{item.id}</td>
-                  <td className="px-5 py-4">
-                    <p className="font-medium text-slate-800 text-sm">{item.shop_name}</p>
-                    {item.shops_code && (
-                      <span className="text-xs font-mono text-rose-600">{item.shops_code}</span>
-                    )}
-                  </td>
-                  <td className="px-5 py-4">
-                    <p className="text-xs font-mono text-slate-700 truncate max-w-[220px]" title={item.file_name ?? ''}>
-                      {item.file_name ?? '—'}
-                    </p>
-                  </td>
-                  <td className="px-5 py-4 text-xs font-mono text-slate-600 whitespace-nowrap">
-                    {item.start_date && item.end_date
-                      ? `${item.start_date} → ${item.end_date}`
-                      : '—'}
-                  </td>
-                  <td className="px-5 py-4 text-right">
-                    {item.row_count != null ? (
-                      <span className="font-semibold text-slate-700">{fmtNum(item.row_count)}</span>
-                    ) : '—'}
-                  </td>
-                  <td className="px-5 py-4 text-right">
-                    {item.total_revenue != null ? (
-                      <span className={`font-semibold ${item.total_revenue < 0 ? 'text-red-600' : 'text-green-700'}`}>
-                        {fmtNum(item.total_revenue, 2)}
-                      </span>
-                    ) : '—'}
-                  </td>
-                  <td className="px-5 py-4 text-right">
-                    {item.total_settlement != null ? (
-                      <span className={`font-semibold ${item.total_settlement < 0 ? 'text-red-600' : 'text-green-700'}`}>
-                        {fmtNum(item.total_settlement, 2)}
-                      </span>
-                    ) : '—'}
-                  </td>
-                  <td className="px-5 py-4 text-right text-xs text-slate-500">
-                    {fmtBytes(item.file_size_bytes)}
-                  </td>
-                  <td className="px-5 py-4 text-center">
-                    {item.report_mode ? (
-                      <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded text-xs font-mono">
-                        {item.report_mode}
-                      </span>
-                    ) : '—'}
-                  </td>
-                  <td className="px-5 py-4 text-center">
-                    {item.status === 'completed' ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-green-50 text-green-700 rounded-full text-xs font-medium">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        สำเร็จ
-                      </span>
-                    ) : (
-                      <span className="px-2.5 py-1 bg-slate-100 text-slate-600 rounded-full text-xs font-medium">
-                        {item.status ?? '—'}
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-5 py-4 text-xs text-slate-400 whitespace-nowrap">{fmtDate(item.created_at)}</td>
-                  <td className="px-5 py-4">
-                    {item.s3_url && (
-                      <a
-                        href={item.s3_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors inline-flex"
-                        title="ดาวน์โหลดไฟล์"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                      </a>
-                    )}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<TikTokTransactionFile>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          getRowId={(p) => String(p.data.id)}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบไฟล์ส่งออก</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
     </div>
   )

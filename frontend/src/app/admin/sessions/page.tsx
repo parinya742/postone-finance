@@ -2,11 +2,14 @@
 
 import api from '@/lib/api'
 import { PostoneSession, PaginatedResponse } from '@/lib/types'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { Search, Lock, Trash2, Activity, Circle } from 'lucide-react'
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useState, useMemo } from 'react'
+import { Search, Lock, Trash2, Circle } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import clsx from 'clsx'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 const STATUS_COLORS: Record<string, string> = {
   active: 'bg-green-100 text-green-700',
@@ -24,18 +27,62 @@ export default function SessionsPage() {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [page, setPage] = useState(1)
+  const [perPage, setPerPage] = useState(20)
 
-  const { data, isLoading } = useQuery<PaginatedResponse<PostoneSession>>({
-    queryKey: ['postone-sessions', search, statusFilter, page],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<PostoneSession>>({
+    queryKey: ['postone-sessions', search, statusFilter, page, perPage],
     queryFn: () =>
-      api.get('/postone-sessions', { params: { search, status: statusFilter, page, per_page: 20 } }).then((r) => r.data),
+      api.get('/postone-sessions', { params: { search, status: statusFilter, page, per_page: perPage } }).then((r) => r.data),
     enabled: can('sessions.view'),
+    placeholderData: keepPreviousData,
   })
 
   const deleteSession = useMutation({
     mutationFn: (id: number) => api.delete(`/postone-sessions/${id}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['postone-sessions'] }),
   })
+
+  const canDelete = can('sessions.delete')
+  const deleteMutate = deleteSession.mutate
+
+  const columnDefs = useMemo<ColDef<PostoneSession>[]>(
+    () => [
+      { field: 'username', headerName: 'Username', width: 180, pinned: 'left', cellClass: 'font-medium text-slate-800' },
+      { field: 'postone_uid', headerName: 'UID', width: 200, cellClass: 'text-slate-500 font-mono text-xs' },
+      {
+        field: 'status',
+        headerName: 'สถานะ',
+        width: 130,
+        cellRenderer: ({ data: item }: ICellRendererParams<PostoneSession>) =>
+          item ? (
+            <span className={clsx('inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium', STATUS_COLORS[item.status] ?? 'bg-slate-100 text-slate-500')}>
+              <Circle className="w-1.5 h-1.5 fill-current" />
+              {item.status}
+            </span>
+          ) : null,
+      },
+      { field: 'login_at', headerName: 'เข้าสู่ระบบ', width: 170, cellClass: 'text-slate-500 text-xs', valueFormatter: (p) => fmtDate(p.value ?? null) },
+      { field: 'last_used_at', headerName: 'ใช้งานล่าสุด', width: 170, cellClass: 'text-slate-500 text-xs', valueFormatter: (p) => fmtDate(p.value ?? null) },
+      {
+        colId: 'actions',
+        headerName: '',
+        width: 70,
+        pinned: 'right',
+        sortable: false,
+        resizable: false,
+        cellRenderer: ({ data: item }: ICellRendererParams<PostoneSession>) =>
+          item && canDelete ? (
+            <button
+              onClick={() => { if (confirm(`ลบ session ของ "${item.username}"?`)) deleteMutate(item.id) }}
+              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          ) : null,
+      },
+    ],
+    [canDelete, deleteMutate],
+  )
 
   if (!can('sessions.view')) {
     return (
@@ -79,71 +126,21 @@ export default function SessionsPage() {
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">Username</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">UID</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">สถานะ</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">เข้าสู่ระบบ</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">ใช้งานล่าสุด</th>
-              <th className="px-5 py-3" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {isLoading ? (
-              [...Array(5)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(6)].map((_, j) => (
-                    <td key={j} className="px-5 py-4"><div className="h-4 bg-slate-100 rounded animate-pulse" /></td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="px-5 py-12 text-center text-slate-400">
-                  <Activity className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  ไม่พบข้อมูล
-                </td>
-              </tr>
-            ) : (
-              items.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                  <td className="px-5 py-4 font-medium text-slate-800">{item.username}</td>
-                  <td className="px-5 py-4 text-slate-500 font-mono text-xs">{item.postone_uid ?? '—'}</td>
-                  <td className="px-5 py-4">
-                    <span className={clsx('inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium', STATUS_COLORS[item.status] ?? 'bg-slate-100 text-slate-500')}>
-                      <Circle className="w-1.5 h-1.5 fill-current" />
-                      {item.status}
-                    </span>
-                  </td>
-                  <td className="px-5 py-4 text-slate-500 text-xs">{fmtDate(item.login_at)}</td>
-                  <td className="px-5 py-4 text-slate-500 text-xs">{fmtDate(item.last_used_at)}</td>
-                  <td className="px-5 py-4">
-                    {can('sessions.delete') && (
-                      <button
-                        onClick={() => { if (confirm(`ลบ session ของ "${item.username}"?`)) deleteSession.mutate(item.id) }}
-                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page}</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+        <DataGrid<PostoneSession>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบข้อมูล</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
     </div>
   )

@@ -2,10 +2,13 @@
 
 import api from '@/lib/api'
 import { ShopeeSessionLog, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
+import { useState, useMemo, useCallback } from 'react'
+import type { ColDef, ICellRendererParams, RowClassParams, RowStyle } from 'ag-grid-community'
 import { Lock, History, CheckCircle2, XCircle, AlertTriangle, RefreshCw, Clock } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 // ---- helpers ----
 
@@ -52,30 +55,62 @@ function TriggerBadge({ by }: { by: string }) {
   )
 }
 
-// ---- Pagination ----
+// ---- Grid columns ----
 
-function Pagination({
-  page, lastPage, total, onPrev, onNext,
-}: {
-  page: number; lastPage: number; total: number; onPrev: () => void; onNext: () => void
-}) {
-  if (lastPage <= 1) return null
+type LogCell = ICellRendererParams<ShopeeSessionLog>
+
+function RunIdCell({ data }: LogCell) {
+  if (!data) return null
   return (
-    <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-      <span>หน้า {page} / {lastPage} · ทั้งหมด {total.toLocaleString('th-TH')} รายการ</span>
-      <div className="flex gap-2">
-        <button disabled={page === 1} onClick={onPrev}
-          className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-40 hover:bg-slate-50 text-sm">
-          ก่อนหน้า
-        </button>
-        <button disabled={page === lastPage} onClick={onNext}
-          className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-40 hover:bg-slate-50 text-sm">
-          ถัดไป
-        </button>
-      </div>
+    <span className="font-mono text-xs text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded"
+      title={data.run_id}>
+      {data.run_id.slice(0, 8)}
+    </span>
+  )
+}
+
+function ShopCell({ data }: LogCell) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5">
+      <p className="font-medium text-slate-700 text-xs">
+        {data.shop_name !== data.seller_key ? data.shop_name : null}
+      </p>
+      <span className="font-mono text-xs text-orange-700 bg-orange-50 px-1.5 py-0.5 rounded">
+        {data.seller_key}
+      </span>
     </div>
   )
 }
+
+function MissingReasonCell({ data }: LogCell) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5">
+      {data.missing && (
+        <span className="inline-block bg-yellow-50 text-yellow-700 border border-yellow-200 px-1.5 py-0.5 rounded font-mono mr-1 mb-0.5">
+          missing: {data.missing}
+        </span>
+      )}
+      {data.reason && (
+        <span className="text-red-500 truncate block" title={data.reason}>
+          {data.reason}
+        </span>
+      )}
+      {!data.missing && !data.reason && <span className="text-slate-300">—</span>}
+    </div>
+  )
+}
+
+const COLUMN_DEFS: ColDef<ShopeeSessionLog>[] = [
+  { field: 'created_at', headerName: 'วันที่-เวลา', width: 140, cellClass: 'text-xs text-slate-500', valueFormatter: (p) => fmtDateTime(p.value) },
+  { field: 'run_id', headerName: 'Run ID', width: 110, cellRenderer: RunIdCell },
+  { field: 'seller_key', headerName: 'ร้านค้า', width: 190, autoHeight: true, cellRenderer: ShopCell },
+  { field: 'status', headerName: 'สถานะ', width: 150, cellClass: 'text-center', cellRenderer: (p: LogCell) => p.data ? <StatusBadge status={p.data.status} /> : null },
+  { field: 'triggered_by', headerName: 'Trigger', width: 100, cellClass: 'text-center', cellRenderer: (p: LogCell) => p.data ? <TriggerBadge by={p.data.triggered_by} /> : null },
+  { field: 'duration_ms', headerName: 'ระยะเวลา', width: 100, type: 'rightAligned', cellClass: 'text-xs text-slate-500', valueFormatter: (p) => fmtMs(p.value) },
+  { field: 'reason', headerName: 'Missing / Reason', flex: 1, minWidth: 220, autoHeight: true, cellClass: 'text-xs text-slate-400', tooltipField: 'reason', cellRenderer: MissingReasonCell },
+]
 
 // ---- Page ----
 
@@ -87,12 +122,13 @@ export default function ShopeeSessionLogsPage() {
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
   const [page, setPage] = useState(1)
+  const [perPage, setPerPage] = useState(50)
 
   const resetPage = () => setPage(1)
   const hasFilter = !!(sellerKey || status || triggeredBy || startDate || endDate)
 
   const { data, isLoading, refetch, isFetching } = useQuery<PaginatedResponse<ShopeeSessionLog>>({
-    queryKey: ['shopee-session-logs', sellerKey, status, triggeredBy, startDate, endDate, page],
+    queryKey: ['shopee-session-logs', sellerKey, status, triggeredBy, startDate, endDate, page, perPage],
     queryFn: () =>
       api.get('/shopee/session-logs', {
         params: {
@@ -102,11 +138,33 @@ export default function ShopeeSessionLogsPage() {
           start_date:   startDate || undefined,
           end_date:     endDate || undefined,
           page,
-          per_page: 50,
+          per_page: perPage,
         },
       }).then((r) => r.data),
     enabled: can('shopee-sessions.view'),
+    placeholderData: keepPreviousData,
   })
+
+  const items = useMemo(() => data?.data ?? [], [data])
+
+  // track run_id to alternate row background per run group
+  const runColors = useMemo(() => {
+    const map = new Map<string, boolean>()
+    let toggle = false
+    items.forEach((item) => {
+      if (!map.has(item.run_id)) {
+        map.set(item.run_id, toggle)
+        toggle = !toggle
+      }
+    })
+    return map
+  }, [items])
+
+  const getRowStyle = useCallback(
+    (p: RowClassParams<ShopeeSessionLog>): RowStyle | undefined =>
+      p.data && runColors.get(p.data.run_id) ? { backgroundColor: 'rgba(248, 250, 252, 0.6)' } : undefined,
+    [runColors],
+  )
 
   if (!can('shopee-sessions.view')) {
     return (
@@ -116,18 +174,6 @@ export default function ShopeeSessionLogsPage() {
       </div>
     )
   }
-
-  const items = data?.data ?? []
-
-  // track run_id to alternate row background per run group
-  const runColors = new Map<string, boolean>()
-  let toggle = false
-  items.forEach((item) => {
-    if (!runColors.has(item.run_id)) {
-      runColors.set(item.run_id, toggle)
-      toggle = !toggle
-    }
-  })
 
   return (
     <div className="space-y-5">
@@ -209,99 +255,23 @@ export default function ShopeeSessionLogsPage() {
       </div>
 
       {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[850px]">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">วันที่-เวลา</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">Run ID</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ร้านค้า</th>
-                <th className="text-center px-4 py-3 font-medium text-slate-600 whitespace-nowrap">สถานะ</th>
-                <th className="text-center px-4 py-3 font-medium text-slate-600 whitespace-nowrap">Trigger</th>
-                <th className="text-center px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ระยะเวลา</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600">Missing / Reason</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {isLoading ? (
-                [...Array(8)].map((_, i) => (
-                  <tr key={i}>
-                    {[...Array(7)].map((_, j) => (
-                      <td key={j} className="px-4 py-3">
-                        <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center text-slate-400">
-                    <History className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    ไม่พบ Capture Log
-                  </td>
-                </tr>
-              ) : (
-                items.map((item) => {
-                  const isAlt = runColors.get(item.run_id)
-                  return (
-                    <tr
-                      key={item.id}
-                      className={`hover:bg-orange-50/30 transition-colors ${isAlt ? 'bg-slate-50/60' : 'bg-white'}`}
-                    >
-                      <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
-                        {fmtDateTime(item.created_at)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="font-mono text-xs text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded"
-                          title={item.run_id}>
-                          {item.run_id.slice(0, 8)}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <p className="font-medium text-slate-700 text-xs">
-                          {item.shop_name !== item.seller_key ? item.shop_name : null}
-                        </p>
-                        <span className="font-mono text-xs text-orange-700 bg-orange-50 px-1.5 py-0.5 rounded">
-                          {item.seller_key}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <StatusBadge status={item.status} />
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <TriggerBadge by={item.triggered_by} />
-                      </td>
-                      <td className="px-4 py-3 text-center text-xs text-slate-500">
-                        {fmtMs(item.duration_ms)}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-400 max-w-[220px]">
-                        {item.missing && (
-                          <span className="inline-block bg-yellow-50 text-yellow-700 border border-yellow-200 px-1.5 py-0.5 rounded font-mono mr-1 mb-0.5">
-                            missing: {item.missing}
-                          </span>
-                        )}
-                        {item.reason && (
-                          <span className="text-red-500 truncate block" title={item.reason}>
-                            {item.reason}
-                          </span>
-                        )}
-                        {!item.missing && !item.reason && <span className="text-slate-300">—</span>}
-                      </td>
-                    </tr>
-                  )
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<ShopeeSessionLog>
+          rowData={items}
+          columnDefs={COLUMN_DEFS}
+          getRowStyle={getRowStyle}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบ Capture Log</span>'
+        />
         {data && (
-          <Pagination
-            page={page}
+          <ServerPagination
+            page={data.current_page ?? page}
             lastPage={data.last_page}
             total={data.total}
-            onPrev={() => setPage((p) => p - 1)}
-            onNext={() => setPage((p) => p + 1)}
+            perPage={perPage}
+            onPageChange={setPage}
+            onPerPageChange={(n) => { setPerPage(n); resetPage() }}
           />
         )}
       </div>

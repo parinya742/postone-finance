@@ -2,11 +2,14 @@
 
 import api from '@/lib/api'
 import { TikTokOrderLine, TikTokShop, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { Suspense, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Search, Lock, ShoppingBag, ExternalLink, X } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 type Num = string | number | null
 
@@ -25,7 +28,7 @@ function fmtAmt(n: Num) {
   return Number(n).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-function AmountCell({ value }: { value: Num }) {
+function AmountCell({ value }: { value?: Num }) {
   if (value == null || value === '') return <span className="text-slate-300">—</span>
   return (
     <span className={Number(value) < 0 ? 'text-red-600 font-medium' : 'text-slate-700'}>
@@ -47,6 +50,98 @@ function StatusBadge({ status }: { status: string | null }) {
   const cls = STATUS_COLORS[status] ?? 'bg-slate-100 text-slate-600'
   return <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold ${cls}`}>{status}</span>
 }
+
+type RP = ICellRendererParams<TikTokOrderLine>
+
+const discountOf = (item: TikTokOrderLine) => Number(item.platform_discount ?? 0) + Number(item.seller_discount ?? 0)
+
+function DateCell({ data }: RP) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5 text-slate-600">
+      <div>{fmtDate(data.created_time)}</div>
+      {data.paid_time && <div className="text-slate-400 text-[10px]">ชำระ {fmtDate(data.paid_time)}</div>}
+    </div>
+  )
+}
+
+function StatusCell({ data }: RP) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5">
+      <StatusBadge status={data.order_status} />
+      {data.order_substatus && <div className="text-[10px] text-slate-500 mt-0.5">{data.order_substatus}</div>}
+      {data.cancel_reason && (
+        <div className="text-[10px] text-red-500 mt-0.5 max-w-30 truncate" title={data.cancel_reason}>{data.cancel_reason}</div>
+      )}
+    </div>
+  )
+}
+
+function ShopCell({ data }: RP) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5">
+      <p className="font-medium text-slate-700">{data.shop_name ?? '—'}</p>
+      <span className="font-mono text-[10px] text-rose-600">{data.shop_code}</span>
+    </div>
+  )
+}
+
+function QtyCell({ data }: RP) {
+  if (!data) return null
+  return (
+    <span className="text-slate-700">
+      {data.quantity ?? '—'}
+      {data.return_quantity ? <span className="text-red-500 ml-1">(-{data.return_quantity})</span> : null}
+    </span>
+  )
+}
+
+function DiscountCell({ value }: ICellRendererParams<TikTokOrderLine, number>) {
+  return value ? <span className="text-orange-600">-{fmtAmt(value)}</span> : <span className="text-slate-300">—</span>
+}
+
+function OrderAmountCell({ data }: RP) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5">
+      <AmountCell value={data.order_amount} />
+      {data.order_refund_amount != null && Number(data.order_refund_amount) !== 0 && (
+        <div className="text-[10px] text-red-500 font-normal">คืน {fmtAmt(data.order_refund_amount)}</div>
+      )}
+    </div>
+  )
+}
+
+function ShippingCell({ data }: RP) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5">
+      <p className="text-slate-700">{data.shipping_provider ?? '—'}</p>
+      {data.tracking_id && <span className="font-mono text-[10px] text-slate-500">{data.tracking_id}</span>}
+    </div>
+  )
+}
+
+const amountComparator = (a: Num, b: Num) => Number(a ?? 0) - Number(b ?? 0)
+
+const columnDefs: ColDef<TikTokOrderLine>[] = [
+  { field: 'created_time', headerName: 'วันที่สั่ง', width: 110, autoHeight: true, cellRenderer: DateCell },
+  { field: 'order_status', headerName: 'สถานะ', width: 160, autoHeight: true, cellRenderer: StatusCell },
+  { field: 'shop_name', headerName: 'ร้านค้า', width: 170, autoHeight: true, cellRenderer: ShopCell },
+  { field: 'order_id', headerName: 'Order ID', pinned: 'left', width: 180, cellClass: 'font-mono text-rose-700' },
+  { field: 'product_name', headerName: 'สินค้า', width: 240, cellClass: 'text-slate-700', tooltipField: 'product_name' },
+  { field: 'seller_sku', headerName: 'Seller SKU', width: 140, cellClass: 'font-mono text-slate-500' },
+  { field: 'variation', headerName: 'ตัวเลือก', width: 150, cellClass: 'text-slate-500', tooltipField: 'variation' },
+  { field: 'quantity', headerName: 'จำนวน', width: 90, type: 'rightAligned', cellRenderer: QtyCell },
+  { field: 'subtotal_before_discount', headerName: 'ก่อนส่วนลด (฿)', width: 130, type: 'rightAligned', comparator: amountComparator, cellRenderer: AmountCell },
+  { colId: 'discount', headerName: 'ส่วนลด (฿)', width: 120, type: 'rightAligned', valueGetter: (p) => (p.data ? discountOf(p.data) : null), cellRenderer: DiscountCell },
+  { field: 'shipping_fee_after_discount', headerName: 'ค่าส่ง (฿)', width: 110, type: 'rightAligned', comparator: amountComparator, cellRenderer: AmountCell },
+  { field: 'order_amount', headerName: 'ยอดคำสั่งซื้อ (฿)', width: 140, type: 'rightAligned', cellClass: 'font-semibold', autoHeight: true, comparator: amountComparator, cellRenderer: OrderAmountCell },
+  { field: 'shipping_provider', headerName: 'ขนส่ง / Tracking', width: 180, autoHeight: true, cellRenderer: ShippingCell },
+  { field: 'payment_method', headerName: 'ชำระเงิน', width: 140, cellClass: 'text-slate-500' },
+]
 
 function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -138,6 +233,7 @@ function TikTokOrdersContent() {
   const searchParams = useSearchParams()
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [perPage, setPerPage] = useState(50)
   const [shopCode, setShopCode] = useState('')
   const [orderStatus, setOrderStatus] = useState('')
   const [startDate, setStartDate] = useState('')
@@ -157,14 +253,14 @@ function TikTokOrdersContent() {
     enabled: can('tiktok-orders.view'),
   })
 
-  const { data, isLoading } = useQuery<PaginatedResponse<TikTokOrderLine>>({
-    queryKey: ['tiktok-orders', search, page, shopCode, orderStatus, startDate, endDate, fileId],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<TikTokOrderLine>>({
+    queryKey: ['tiktok-orders', search, page, perPage, shopCode, orderStatus, startDate, endDate, fileId],
     queryFn: () =>
       api.get('/tiktok/orders', {
         params: {
           search,
           page,
-          per_page: 50,
+          per_page: perPage,
           shop_code: shopCode || undefined,
           order_status: orderStatus || undefined,
           start_date: startDate || undefined,
@@ -173,6 +269,7 @@ function TikTokOrdersContent() {
         },
       }).then((r) => r.data),
     enabled: can('tiktok-orders.view'),
+    placeholderData: keepPreviousData,
   })
 
   if (!can('tiktok-orders.view')) {
@@ -278,128 +375,25 @@ function TikTokOrdersContent() {
         )}
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[1400px]">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">วันที่สั่ง</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">สถานะ</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ร้านค้า</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">Order ID</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">สินค้า</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">Seller SKU</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ตัวเลือก</th>
-                <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">จำนวน</th>
-                <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ก่อนส่วนลด (฿)</th>
-                <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ส่วนลด (฿)</th>
-                <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ค่าส่ง (฿)</th>
-                <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ยอดคำสั่งซื้อ (฿)</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ขนส่ง / Tracking</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ชำระเงิน</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {isLoading ? (
-                [...Array(8)].map((_, i) => (
-                  <tr key={i}>
-                    {[...Array(14)].map((_, j) => (
-                      <td key={j} className="px-4 py-3">
-                        <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={14} className="px-5 py-12 text-center text-slate-400">
-                    <ShoppingBag className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    ไม่พบรายการคำสั่งซื้อ
-                  </td>
-                </tr>
-              ) : (
-                items.map((item) => {
-                  const discount = Number(item.platform_discount ?? 0) + Number(item.seller_discount ?? 0)
-                  return (
-                    <tr
-                      key={item.id}
-                      onClick={() => setSelected(item)}
-                      className="hover:bg-slate-50 transition-colors cursor-pointer"
-                    >
-                      <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
-                        <div>{fmtDate(item.created_time)}</div>
-                        {item.paid_time && (
-                          <div className="text-slate-400 text-[10px]">ชำระ {fmtDate(item.paid_time)}</div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <StatusBadge status={item.order_status} />
-                        {item.order_substatus && (
-                          <div className="text-[10px] text-slate-500 mt-0.5">{item.order_substatus}</div>
-                        )}
-                        {item.cancel_reason && (
-                          <div className="text-[10px] text-red-500 mt-0.5 max-w-[120px] truncate" title={item.cancel_reason}>{item.cancel_reason}</div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-xs whitespace-nowrap">
-                        <p className="font-medium text-slate-700">{item.shop_name ?? '—'}</p>
-                        <span className="font-mono text-[10px] text-rose-600">{item.shop_code}</span>
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs text-rose-700 whitespace-nowrap">
-                        {item.order_id}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-700 max-w-[220px] truncate" title={item.product_name ?? ''}>
-                        {item.product_name ?? '—'}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-500 whitespace-nowrap">
-                        {item.seller_sku ?? '—'}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-500 max-w-[140px] truncate" title={item.variation ?? ''}>
-                        {item.variation || '—'}
-                      </td>
-                      <td className="px-4 py-3 text-right text-xs text-slate-700">
-                        {item.quantity ?? '—'}
-                        {item.return_quantity ? <span className="text-red-500 ml-1">(-{item.return_quantity})</span> : null}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <AmountCell value={item.subtotal_before_discount} />
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {discount ? <span className="text-orange-600">-{fmtAmt(discount)}</span> : <span className="text-slate-300">—</span>}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <AmountCell value={item.shipping_fee_after_discount} />
-                      </td>
-                      <td className="px-4 py-3 text-right font-semibold">
-                        <AmountCell value={item.order_amount} />
-                        {item.order_refund_amount != null && Number(item.order_refund_amount) !== 0 && (
-                          <div className="text-[10px] text-red-500 font-normal">คืน {fmtAmt(item.order_refund_amount)}</div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-xs whitespace-nowrap">
-                        <p className="text-slate-700">{item.shipping_provider ?? '—'}</p>
-                        {item.tracking_id && <span className="font-mono text-[10px] text-slate-500">{item.tracking_id}</span>}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
-                        {item.payment_method ?? '—'}
-                      </td>
-                    </tr>
-                  )
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total?.toLocaleString('th-TH')} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<TikTokOrderLine>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          getRowId={(p) => String(p.data.id)}
+          onRowClicked={(e) => { if (e.data) setSelected(e.data) }}
+          rowClass="cursor-pointer"
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบรายการคำสั่งซื้อ</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
 
       <p className="text-xs text-slate-400 flex items-center gap-1">

@@ -2,11 +2,14 @@
 
 import api from '@/lib/api'
 import { LazadaTransactionFile, LazadaShop, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Search, Download, X, FileSpreadsheet } from 'lucide-react'
+import { Search, Download, X } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
-import { TH, TD, StatusBadge, SapInput, inputCls, ErpNoAccess, ErpPagination } from '@/components/erp'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
+import { StatusBadge, SapInput, inputCls, ErpNoAccess } from '@/components/erp'
 
 // ── Page-specific formatters ──────────────────────────────────────────────────
 
@@ -39,6 +42,81 @@ const FILE_STATUS_LABELS: Record<string, string> = {
   completed: 'สำเร็จ',
 }
 
+// ── Cell renderers ────────────────────────────────────────────────────────────
+
+type FileCell = ICellRendererParams<LazadaTransactionFile>
+
+function ShopRenderer({ data }: FileCell) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5">
+      <span className="font-semibold text-[#32363A]">{data.shop_name}</span>
+      {data.short_code && (
+        <span className="block font-mono text-[10px] text-[#0064D9] mt-0.5">{data.short_code}</span>
+      )}
+    </div>
+  )
+}
+
+function DateRangeRenderer({ data }: FileCell) {
+  if (!data) return null
+  return data.start_date && data.end_date ? (
+    <span className="font-mono text-[10px] text-[#6A6D70] whitespace-nowrap">
+      {data.start_date} → {data.end_date}
+    </span>
+  ) : <span className="text-[#D9D9D9]">—</span>
+}
+
+function RowCountRenderer({ value }: ICellRendererParams<LazadaTransactionFile, number | null>) {
+  return value != null
+    ? <span className="font-semibold tabular-nums">{fmtNum(value)}</span>
+    : <span className="text-[#D9D9D9]">—</span>
+}
+
+function TotalAmountRenderer({ value }: ICellRendererParams<LazadaTransactionFile, number | null>) {
+  return value != null ? (
+    <span className={`font-semibold tabular-nums font-mono ${value < 0 ? 'text-[#BB0000]' : value > 0 ? 'text-[#107E3E]' : 'text-[#6A6D70]'}`}>
+      {fmtNum(value, 2)}
+    </span>
+  ) : <span className="text-[#D9D9D9]">—</span>
+}
+
+function StatusRenderer({ value }: ICellRendererParams<LazadaTransactionFile, string | null>) {
+  return <StatusBadge value={value ?? null} colorMap={FILE_STATUS_COLORS} labels={FILE_STATUS_LABELS} />
+}
+
+function ActionsRenderer({ data }: FileCell) {
+  if (!data) return null
+  return data.s3_url ? (
+    <a
+      href={data.s3_url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title="ดาวน์โหลดไฟล์ Excel"
+      className="inline-flex items-center justify-center w-6 h-6 rounded text-[#6A6D70] hover:text-[#0070F2] hover:bg-[#EBF5FB] transition-colors"
+    >
+      <Download className="w-3.5 h-3.5" />
+    </a>
+  ) : <span className="text-[#D9D9D9]">—</span>
+}
+
+// ── Column definitions ────────────────────────────────────────────────────────
+
+const muted = 'text-[#6A6D70]'
+
+const COLUMNS: ColDef<LazadaTransactionFile>[] = [
+  { field: 'id', headerName: 'ID', width: 70, cellClass: 'text-center font-mono text-[10px] text-[#6A6D70]' },
+  { field: 'shop_name', headerName: 'ร้านค้า', width: 150, autoHeight: true, cellRenderer: ShopRenderer },
+  { field: 'file_name', headerName: 'ชื่อไฟล์', width: 260, pinned: 'left', cellClass: 'font-mono text-[10px]', tooltipField: 'file_name' },
+  { colId: 'date_range', headerName: 'ช่วงวันที่', width: 190, valueGetter: p => p.data?.start_date ?? null, cellRenderer: DateRangeRenderer },
+  { field: 'row_count', headerName: 'แถว', width: 90, type: 'rightAligned', cellRenderer: RowCountRenderer },
+  { field: 'total_amount', headerName: 'ยอดรวม (฿)', width: 120, type: 'rightAligned', cellRenderer: TotalAmountRenderer },
+  { field: 'file_size_bytes', headerName: 'ขนาดไฟล์', width: 100, type: 'rightAligned', cellClass: muted, valueFormatter: p => fmtBytes(p.value ?? null) },
+  { field: 'status', headerName: 'สถานะ', width: 100, cellClass: 'text-center', cellRenderer: StatusRenderer },
+  { field: 'created_at', headerName: 'สร้างเมื่อ', width: 150, cellClass: muted, valueFormatter: p => fmtDateTime(p.value ?? null) },
+  { colId: 'actions', headerName: '', width: 60, pinned: 'right', sortable: false, resizable: false, cellClass: 'text-center', cellRenderer: ActionsRenderer },
+]
+
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function LazadaFilesPage() {
@@ -46,6 +124,7 @@ export default function LazadaFilesPage() {
   const [search, setSearch]     = useState('')
   const [page, setPage]         = useState(1)
   const [shopName, setShopName] = useState('')
+  const [perPage, setPerPage]   = useState(20)
 
   const { data: shopsData } = useQuery<PaginatedResponse<LazadaShop>>({
     queryKey: ['lazada-shops-all'],
@@ -53,12 +132,13 @@ export default function LazadaFilesPage() {
     enabled: can('lazada-files.view'),
   })
 
-  const { data, isLoading } = useQuery<PaginatedResponse<LazadaTransactionFile>>({
-    queryKey: ['lazada-files', search, page, shopName],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<LazadaTransactionFile>>({
+    queryKey: ['lazada-files', search, page, perPage, shopName],
     queryFn: () => api.get('/lazada/files', {
-      params: { search: search || undefined, page, per_page: 20, shop_name: shopName || undefined },
+      params: { search: search || undefined, page, per_page: perPage, shop_name: shopName || undefined },
     }).then(r => r.data),
     enabled: can('lazada-files.view'),
+    placeholderData: keepPreviousData,
   })
 
   if (!can('lazada-files.view')) return <ErpNoAccess />
@@ -66,7 +146,6 @@ export default function LazadaFilesPage() {
   const items     = data?.data ?? []
   const shops     = shopsData?.data ?? []
   const hasFilter = !!(search || shopName)
-  const colCount  = 10
 
   return (
     <div className="space-y-0 text-[#32363A]">
@@ -122,106 +201,22 @@ export default function LazadaFilesPage() {
       </div>
 
       {/* ══ Data Table ════════════════════════════════════════════════════════ */}
-      <div className="bg-white border border-[#D9D9D9] border-t-0 overflow-x-auto">
-        <table className="w-full text-xs border-collapse" style={{ minWidth: '1000px' }}>
-          <thead>
-            <tr className="bg-[#F2F4F7] border-b-2 border-[#0070F2]">
-              <TH w="50px" center>ID</TH>
-              <TH w="140px">ร้านค้า</TH>
-              <TH w="260px">ชื่อไฟล์</TH>
-              <TH w="180px">ช่วงวันที่</TH>
-              <TH w="80px" right>แถว</TH>
-              <TH w="110px" right>ยอดรวม (฿)</TH>
-              <TH w="80px" right>ขนาดไฟล์</TH>
-              <TH w="80px" center>สถานะ</TH>
-              <TH w="140px">สร้างเมื่อ</TH>
-              <TH w="40px" center>{''}</TH>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
-              [...Array(8)].map((_, i) => (
-                <tr key={i} className="border-b border-[#EBEBEB]">
-                  {[...Array(colCount)].map((_, j) => (
-                    <td key={j} className="px-2.5 py-1.5 border-r border-[#EBEBEB]">
-                      <div className="h-2.5 bg-[#F2F4F7] rounded animate-pulse" />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={colCount} className="px-5 py-12 text-center text-[#6A6D70] text-sm">
-                  <FileSpreadsheet className="w-8 h-8 mx-auto mb-2 text-[#D9D9D9]" />
-                  ไม่พบไฟล์ส่งออก
-                </td>
-              </tr>
-            ) : (
-              items.map(item => (
-                <tr key={item.id} className="border-b border-[#EBEBEB] hover:bg-[#F9FAFB] transition-colors">
-                  <TD center>
-                    <span className="text-[#6A6D70] font-mono text-[10px]">{item.id}</span>
-                  </TD>
-                  <TD>
-                    <span className="font-semibold text-[#32363A]">{item.shop_name}</span>
-                    {item.short_code && (
-                      <span className="block font-mono text-[10px] text-[#0064D9] mt-0.5">{item.short_code}</span>
-                    )}
-                  </TD>
-                  <TD>
-                    <span className="font-mono text-[10px] truncate block max-w-[260px]" title={item.file_name ?? ''}>
-                      {item.file_name ?? '—'}
-                    </span>
-                  </TD>
-                  <TD>
-                    {item.start_date && item.end_date ? (
-                      <span className="font-mono text-[10px] text-[#6A6D70] whitespace-nowrap">
-                        {item.start_date} → {item.end_date}
-                      </span>
-                    ) : <span className="text-[#D9D9D9]">—</span>}
-                  </TD>
-                  <TD right>
-                    {item.row_count != null
-                      ? <span className="font-semibold tabular-nums">{fmtNum(item.row_count)}</span>
-                      : <span className="text-[#D9D9D9]">—</span>}
-                  </TD>
-                  <TD right>
-                    {item.total_amount != null ? (
-                      <span className={`font-semibold tabular-nums font-mono ${item.total_amount < 0 ? 'text-[#BB0000]' : item.total_amount > 0 ? 'text-[#107E3E]' : 'text-[#6A6D70]'}`}>
-                        {fmtNum(item.total_amount, 2)}
-                      </span>
-                    ) : <span className="text-[#D9D9D9]">—</span>}
-                  </TD>
-                  <TD right>
-                    <span className="text-[#6A6D70]">{fmtBytes(item.file_size_bytes)}</span>
-                  </TD>
-                  <TD center>
-                    <StatusBadge value={item.status} colorMap={FILE_STATUS_COLORS} labels={FILE_STATUS_LABELS} />
-                  </TD>
-                  <TD>
-                    <span className="text-[#6A6D70] whitespace-nowrap">{fmtDateTime(item.created_at)}</span>
-                  </TD>
-                  <TD center>
-                    {item.s3_url ? (
-                      <a
-                        href={item.s3_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title="ดาวน์โหลดไฟล์ Excel"
-                        className="inline-flex items-center justify-center w-6 h-6 rounded text-[#6A6D70] hover:text-[#0070F2] hover:bg-[#EBF5FB] transition-colors"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                      </a>
-                    ) : <span className="text-[#D9D9D9]">—</span>}
-                  </TD>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-
-        {/* ── Pagination ────────────────────────────────────────────────── */}
-        {data && <ErpPagination data={data} page={page} setPage={setPage} unit="ไฟล์" />}
+      <div className="bg-white border border-[#D9D9D9] border-t-0 overflow-hidden">
+        <DataGrid<LazadaTransactionFile>
+          rowData={items}
+          columnDefs={COLUMNS}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-[#6A6D70] text-sm">ไม่พบไฟล์ส่งออก</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={n => { setPerPage(n); setPage(1) }}
+        />
       </div>
     </div>
   )

@@ -2,11 +2,14 @@
 
 import api from '@/lib/api'
 import { TikTokOrderExportFile, TikTokShop, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
 import Link from 'next/link'
 import { Search, Lock, FileText, ExternalLink, ListOrdered } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 function fmtDateTime(d: string | null) {
   if (!d) return '—'
@@ -30,10 +33,67 @@ function fmtBytes(bytes: number | null) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+type RP = ICellRendererParams<TikTokOrderExportFile>
+
+function ShopCell({ data }: RP) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5">
+      <p className="font-medium text-slate-800">{data.shop_name ?? '—'}</p>
+      <span className="font-mono text-rose-600">{data.shop_code}</span>
+    </div>
+  )
+}
+
+function ActionsCell({ data }: RP) {
+  if (!data) return null
+  return (
+    <div className="flex items-center gap-1 h-full">
+      <Link
+        href={`/admin/tiktok/orders?file_id=${data.id}`}
+        className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors inline-flex"
+        title="ดูรายการคำสั่งซื้อในไฟล์"
+      >
+        <ListOrdered className="w-4 h-4" />
+      </Link>
+      {data.s3_url && (
+        <a
+          href={data.s3_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors inline-flex"
+          title="ดาวน์โหลดไฟล์"
+        >
+          <ExternalLink className="w-4 h-4" />
+        </a>
+      )}
+    </div>
+  )
+}
+
+const columnDefs: ColDef<TikTokOrderExportFile>[] = [
+  { field: 'id', headerName: 'ID', width: 80, cellClass: 'text-slate-500 text-center' },
+  { field: 'shop_name', headerName: 'ร้านค้า', width: 180, autoHeight: true, cellRenderer: ShopCell },
+  { field: 'file_name', headerName: 'ชื่อไฟล์', pinned: 'left', width: 260, cellClass: 'font-mono text-slate-700', tooltipField: 'file_name' },
+  {
+    colId: 'date_range', headerName: 'ช่วงวันที่', width: 190, cellClass: 'font-mono text-slate-600',
+    valueGetter: (p) =>
+      p.data
+        ? `${fmtDate(p.data.range_from)}${p.data.range_from && p.data.range_to ? ' – ' : ''}${fmtDate(p.data.range_to)}`
+        : null,
+  },
+  { field: 'order_count', headerName: 'คำสั่งซื้อ', width: 110, type: 'rightAligned', cellClass: 'font-semibold text-slate-700', valueFormatter: (p) => fmtNum(p.value ?? null) },
+  { field: 'row_count', headerName: 'จำนวนแถว', width: 110, type: 'rightAligned', cellClass: 'text-slate-600', valueFormatter: (p) => fmtNum(p.value ?? null) },
+  { field: 'file_size', headerName: 'ขนาดไฟล์', width: 110, type: 'rightAligned', cellClass: 'text-slate-500', valueFormatter: (p) => fmtBytes(p.value ?? null) },
+  { field: 'created_at', headerName: 'สร้างเมื่อ', width: 150, cellClass: 'text-slate-400', valueFormatter: (p) => fmtDateTime(p.value ?? null) },
+  { colId: 'actions', headerName: '', width: 100, pinned: 'right', sortable: false, resizable: false, cellRenderer: ActionsCell },
+]
+
 export default function TikTokOrderFilesPage() {
   const { can } = useAuth()
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [perPage, setPerPage] = useState(20)
   const [shopCode, setShopCode] = useState('')
 
   const { data: shopsData } = useQuery<PaginatedResponse<TikTokShop>>({
@@ -42,13 +102,14 @@ export default function TikTokOrderFilesPage() {
     enabled: can('tiktok-order-files.view'),
   })
 
-  const { data, isLoading } = useQuery<PaginatedResponse<TikTokOrderExportFile>>({
-    queryKey: ['tiktok-order-files', search, page, shopCode],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<TikTokOrderExportFile>>({
+    queryKey: ['tiktok-order-files', search, page, perPage, shopCode],
     queryFn: () =>
       api.get('/tiktok/order-files', {
-        params: { search, page, per_page: 20, shop_code: shopCode || undefined },
+        params: { search, page, per_page: perPage, shop_code: shopCode || undefined },
       }).then((r) => r.data),
     enabled: can('tiktok-order-files.view'),
+    placeholderData: keepPreviousData,
   })
 
   if (!can('tiktok-order-files.view')) {
@@ -107,100 +168,23 @@ export default function TikTokOrderFilesPage() {
         )}
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[1000px]">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">ID</th>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">ร้านค้า</th>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">ชื่อไฟล์</th>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">ช่วงวันที่</th>
-                <th className="text-right px-5 py-3 font-medium text-slate-600">คำสั่งซื้อ</th>
-                <th className="text-right px-5 py-3 font-medium text-slate-600">จำนวนแถว</th>
-                <th className="text-right px-5 py-3 font-medium text-slate-600">ขนาดไฟล์</th>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">สร้างเมื่อ</th>
-                <th className="px-5 py-3" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {isLoading ? (
-                [...Array(6)].map((_, i) => (
-                  <tr key={i}>
-                    {[...Array(9)].map((_, j) => (
-                      <td key={j} className="px-5 py-4">
-                        <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={9} className="px-5 py-12 text-center text-slate-400">
-                    <FileText className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    ไม่พบไฟล์คำสั่งซื้อ
-                  </td>
-                </tr>
-              ) : (
-                items.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-5 py-4 text-xs text-slate-500 text-center">{item.id}</td>
-                    <td className="px-5 py-4">
-                      <p className="font-medium text-slate-800 text-sm">{item.shop_name ?? '—'}</p>
-                      <span className="text-xs font-mono text-rose-600">{item.shop_code}</span>
-                    </td>
-                    <td className="px-5 py-4">
-                      <p className="text-xs font-mono text-slate-700 truncate max-w-[260px]" title={item.file_name ?? ''}>
-                        {item.file_name ?? '—'}
-                      </p>
-                    </td>
-                    <td className="px-5 py-4 text-xs font-mono text-slate-600 whitespace-nowrap">
-                      {fmtDate(item.range_from)}
-                      {item.range_from && item.range_to ? ' – ' : ''}
-                      {fmtDate(item.range_to)}
-                    </td>
-                    <td className="px-5 py-4 text-right font-semibold text-slate-700">{fmtNum(item.order_count)}</td>
-                    <td className="px-5 py-4 text-right text-slate-600">{fmtNum(item.row_count)}</td>
-                    <td className="px-5 py-4 text-right text-xs text-slate-500">{fmtBytes(item.file_size)}</td>
-                    <td className="px-5 py-4 text-xs text-slate-400 whitespace-nowrap">{fmtDateTime(item.created_at)}</td>
-                    <td className="px-5 py-4">
-                      <div className="flex items-center gap-1">
-                        <Link
-                          href={`/admin/tiktok/orders?file_id=${item.id}`}
-                          className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors inline-flex"
-                          title="ดูรายการคำสั่งซื้อในไฟล์"
-                        >
-                          <ListOrdered className="w-4 h-4" />
-                        </Link>
-                        {item.s3_url && (
-                          <a
-                            href={item.s3_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors inline-flex"
-                            title="ดาวน์โหลดไฟล์"
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                          </a>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<TikTokOrderExportFile>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          getRowId={(p) => String(p.data.id)}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบไฟล์คำสั่งซื้อ</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
     </div>
   )

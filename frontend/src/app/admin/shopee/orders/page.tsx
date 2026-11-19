@@ -2,10 +2,13 @@
 
 import api from '@/lib/api'
 import { ShopeeOrderItem, ShopeeShop, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Search, Lock, ShoppingBag, ExternalLink } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 function fmtDate(d: string | null) {
   if (!d) return '—'
@@ -17,7 +20,7 @@ function fmtAmt(n: number | null) {
   return n.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-function AmountCell({ value }: { value: number | null }) {
+function AmountCell({ value }: Pick<ICellRendererParams<ShopeeOrderItem, number | null>, 'value'>) {
   if (value == null) return <span className="text-slate-300">—</span>
   const isNeg = value < 0
   return (
@@ -43,10 +46,59 @@ function StatusBadge({ status }: { status: string | null }) {
   return <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${cls}`}>{status}</span>
 }
 
+function DateCell({ data }: ICellRendererParams<ShopeeOrderItem>) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5 text-slate-600">
+      <div>{fmtDate(data.create_time)}</div>
+      {data.pay_time && <div className="text-slate-400 text-[10px]">ชำระ {fmtDate(data.pay_time)}</div>}
+    </div>
+  )
+}
+
+function StatusCell({ data }: ICellRendererParams<ShopeeOrderItem>) {
+  if (!data) return null
+  return (
+    <div className="leading-tight py-1.5">
+      <StatusBadge status={data.order_status} />
+      {data.cancel_reason && (
+        <div className="text-[10px] text-red-500 mt-0.5 max-w-30 truncate" title={data.cancel_reason}>{data.cancel_reason}</div>
+      )}
+    </div>
+  )
+}
+
+function QtyCell({ data }: ICellRendererParams<ShopeeOrderItem>) {
+  if (!data) return null
+  return (
+    <span className="text-slate-700">
+      {data.qty ?? '—'}
+      {data.qty_returned ? <span className="text-red-500 ml-1">(-{data.qty_returned})</span> : null}
+    </span>
+  )
+}
+
+const columnDefs: ColDef<ShopeeOrderItem>[] = [
+  { field: 'create_time', headerName: 'วันที่สั่ง', width: 110, autoHeight: true, cellRenderer: DateCell },
+  { field: 'order_status', headerName: 'สถานะ', width: 150, autoHeight: true, cellRenderer: StatusCell },
+  { field: 'shop_name', headerName: 'ร้านค้า', width: 150, cellClass: 'font-medium text-slate-700', tooltipField: 'shop_name' },
+  { field: 'order_sn', headerName: 'Order SN', pinned: 'left', width: 170, cellClass: 'font-mono text-orange-700', tooltipField: 'order_sn' },
+  { field: 'buyer_username', headerName: 'Buyer', width: 130, cellClass: 'text-slate-600', tooltipField: 'buyer_username' },
+  { field: 'item_name', headerName: 'สินค้า', width: 220, cellClass: 'text-slate-700', tooltipField: 'item_name' },
+  { field: 'sku_ref', headerName: 'SKU', width: 130, cellClass: 'font-mono text-slate-500', tooltipField: 'sku_ref' },
+  { field: 'variation_name', headerName: 'ตัวเลือก', width: 150, cellClass: 'text-slate-500', tooltipField: 'variation_name' },
+  { field: 'qty', headerName: 'จำนวน', width: 90, type: 'rightAligned', cellRenderer: QtyCell },
+  { field: 'selling_price', headerName: 'ราคาขาย (฿)', width: 120, type: 'rightAligned', cellRenderer: AmountCell },
+  { field: 'net_price', headerName: 'ยอดสุทธิ (฿)', width: 120, type: 'rightAligned', cellRenderer: AmountCell },
+  { field: 'total_amount', headerName: 'ยอดรวม (฿)', width: 120, type: 'rightAligned', cellClass: 'font-semibold', cellRenderer: AmountCell },
+  { field: 'province', headerName: 'จังหวัด', width: 130, cellClass: 'text-slate-500' },
+]
+
 export default function ShopeeOrdersPage() {
   const { can } = useAuth()
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [perPage, setPerPage] = useState(50)
   const [shopName, setShopName] = useState('')
   const [orderStatus, setOrderStatus] = useState('')
   const [startDate, setStartDate] = useState('')
@@ -58,14 +110,14 @@ export default function ShopeeOrdersPage() {
     enabled: can('shopee-orders.view'),
   })
 
-  const { data, isLoading } = useQuery<PaginatedResponse<ShopeeOrderItem>>({
-    queryKey: ['shopee-orders', search, page, shopName, orderStatus, startDate, endDate],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<ShopeeOrderItem>>({
+    queryKey: ['shopee-orders', search, page, perPage, shopName, orderStatus, startDate, endDate],
     queryFn: () =>
       api.get('/shopee/orders', {
         params: {
           search,
           page,
-          per_page: 50,
+          per_page: perPage,
           shop_name: shopName || undefined,
           order_status: orderStatus || undefined,
           start_date: startDate || undefined,
@@ -73,6 +125,7 @@ export default function ShopeeOrdersPage() {
         },
       }).then((r) => r.data),
     enabled: can('shopee-orders.view'),
+    placeholderData: keepPreviousData,
   })
 
   if (!can('shopee-orders.view')) {
@@ -172,109 +225,22 @@ export default function ShopeeOrdersPage() {
         )}
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[1400px]">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">วันที่สั่ง</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">สถานะ</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ร้านค้า</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">Order SN</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">Buyer</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">สินค้า</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">SKU</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ตัวเลือก</th>
-                <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">จำนวน</th>
-                <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ราคาขาย (฿)</th>
-                <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ยอดสุทธิ (฿)</th>
-                <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ยอดรวม (฿)</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">จังหวัด</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {isLoading ? (
-                [...Array(8)].map((_, i) => (
-                  <tr key={i}>
-                    {[...Array(13)].map((_, j) => (
-                      <td key={j} className="px-4 py-3">
-                        <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={13} className="px-5 py-12 text-center text-slate-400">
-                    <ShoppingBag className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    ไม่พบรายการออเดอร์
-                  </td>
-                </tr>
-              ) : (
-                items.map((item, idx) => (
-                  <tr key={`${item.order_sn}-${item.sku_ref}-${item.variation_name}-${idx}`} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
-                      <div>{fmtDate(item.create_time)}</div>
-                      {item.pay_time && (
-                        <div className="text-slate-400 text-[10px]">ชำระ {fmtDate(item.pay_time)}</div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <StatusBadge status={item.order_status} />
-                      {item.cancel_reason && (
-                        <div className="text-[10px] text-red-500 mt-0.5 max-w-[120px] truncate" title={item.cancel_reason}>{item.cancel_reason}</div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-xs font-medium text-slate-700 whitespace-nowrap">
-                      {item.shop_name ?? '—'}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-orange-700 max-w-[160px] truncate" title={item.order_sn}>
-                      {item.order_sn}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-600 max-w-[120px] truncate" title={item.buyer_username ?? ''}>
-                      {item.buyer_username ?? '—'}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-700 max-w-[200px] truncate" title={item.item_name ?? ''}>
-                      {item.item_name ?? '—'}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-500 max-w-[120px] truncate" title={item.sku_ref}>
-                      {item.sku_ref}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-500 max-w-[140px] truncate" title={item.variation_name}>
-                      {item.variation_name || '—'}
-                    </td>
-                    <td className="px-4 py-3 text-right text-xs text-slate-700">
-                      {item.qty ?? '—'}
-                      {item.qty_returned ? <span className="text-red-500 ml-1">(-{item.qty_returned})</span> : null}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <AmountCell value={item.selling_price} />
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <AmountCell value={item.net_price} />
-                    </td>
-                    <td className="px-4 py-3 text-right font-semibold">
-                      <AmountCell value={item.total_amount} />
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
-                      {item.province ?? '—'}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total?.toLocaleString('th-TH')} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<ShopeeOrderItem>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบรายการออเดอร์</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
 
       <p className="text-xs text-slate-400 flex items-center gap-1">
