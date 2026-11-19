@@ -3,23 +3,21 @@
 import api from '@/lib/api'
 import { AuditLog, PaginatedResponse } from '@/lib/types'
 import { useAuth } from '@/context/AuthContext'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
 import {
   Settings,
   Lock,
   ClipboardList,
-  ChevronLeft,
-  ChevronRight,
   Search,
   RefreshCw,
-  User,
   Tag,
   Hash,
-  Globe,
-  Calendar,
   Filter,
 } from 'lucide-react'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -54,25 +52,81 @@ function ActionBadge({ action }: { action: string }) {
 
 // ─── Audit Log Tab ────────────────────────────────────────────────────────────
 
+const AUDIT_LOG_COLUMNS: ColDef<AuditLog>[] = [
+  {
+    field: 'created_at',
+    headerName: 'วันที่',
+    width: 200,
+    cellClass: 'text-xs text-slate-500',
+    valueFormatter: (p) => fmtDate(p.value ?? null),
+  },
+  {
+    field: 'user_name',
+    headerName: 'ผู้ใช้',
+    width: 180,
+    autoHeight: true,
+    cellClass: 'py-1.5 leading-tight',
+    cellRenderer: ({ data: log }: ICellRendererParams<AuditLog>) =>
+      log ? (
+        <div>
+          <div className="font-medium text-slate-700 text-xs">{log.user_name}</div>
+          {log.user_id && <div className="text-slate-400 text-xs">ID: {log.user_id}</div>}
+        </div>
+      ) : null,
+  },
+  {
+    field: 'action',
+    headerName: 'Action',
+    width: 120,
+    cellRenderer: ({ value }: ICellRendererParams<AuditLog, string>) =>
+      value ? <ActionBadge action={value} /> : null,
+  },
+  {
+    field: 'target_type',
+    headerName: 'Target Type',
+    width: 160,
+    cellClass: 'text-xs text-slate-600',
+    cellRenderer: ({ value }: ICellRendererParams<AuditLog, string>) => (
+      <span className="bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-mono">{value}</span>
+    ),
+  },
+  {
+    field: 'target_name',
+    headerName: 'Target Name',
+    flex: 1,
+    minWidth: 200,
+    tooltipField: 'target_name',
+    cellClass: 'text-xs text-slate-700',
+  },
+  {
+    field: 'ip_address',
+    headerName: 'IP Address',
+    width: 150,
+    cellClass: 'text-xs text-slate-500 font-mono',
+  },
+]
+
 function AuditLogTab() {
   const [page, setPage] = useState(1)
   const [targetType, setTargetType] = useState('')
   const [targetId, setTargetId] = useState('')
   const [search, setSearch] = useState({ targetType: '', targetId: '' })
+  const [perPage, setPerPage] = useState(20)
 
   const { data, isLoading, isFetching, refetch } = useQuery<PaginatedResponse<AuditLog>>({
-    queryKey: ['audit-logs', page, search.targetType, search.targetId],
+    queryKey: ['audit-logs', page, perPage, search.targetType, search.targetId],
     queryFn: () =>
       api
         .get('/audit-logs', {
           params: {
             page,
-            per_page: 20,
+            per_page: perPage,
             ...(search.targetType ? { target_type: search.targetType } : {}),
             ...(search.targetId ? { target_id: search.targetId } : {}),
           },
         })
         .then((r) => r.data),
+    placeholderData: keepPreviousData,
   })
 
   const logs = data?.data ?? []
@@ -162,131 +216,21 @@ function AuditLogTab() {
 
       {/* Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200">
-                <th className="text-left px-4 py-3 font-semibold text-slate-600 whitespace-nowrap">
-                  <span className="flex items-center gap-1">
-                    <Calendar className="w-3.5 h-3.5" /> วันที่
-                  </span>
-                </th>
-                <th className="text-left px-4 py-3 font-semibold text-slate-600 whitespace-nowrap">
-                  <span className="flex items-center gap-1">
-                    <User className="w-3.5 h-3.5" /> ผู้ใช้
-                  </span>
-                </th>
-                <th className="text-left px-4 py-3 font-semibold text-slate-600">Action</th>
-                <th className="text-left px-4 py-3 font-semibold text-slate-600 whitespace-nowrap">
-                  <span className="flex items-center gap-1">
-                    <Tag className="w-3.5 h-3.5" /> Target Type
-                  </span>
-                </th>
-                <th className="text-left px-4 py-3 font-semibold text-slate-600 whitespace-nowrap">
-                  Target Name
-                </th>
-                <th className="text-left px-4 py-3 font-semibold text-slate-600 whitespace-nowrap">
-                  <span className="flex items-center gap-1">
-                    <Globe className="w-3.5 h-3.5" /> IP Address
-                  </span>
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {isLoading
-                ? [...Array(6)].map((_, i) => (
-                    <tr key={i}>
-                      {[...Array(6)].map((__, j) => (
-                        <td key={j} className="px-4 py-3">
-                          <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                        </td>
-                      ))}
-                    </tr>
-                  ))
-                : logs.length === 0
-                ? (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-12 text-center text-slate-400">
-                      <ClipboardList className="w-10 h-10 mx-auto mb-2 opacity-30" />
-                      <p className="text-sm">ไม่พบข้อมูล Audit Log</p>
-                    </td>
-                  </tr>
-                )
-                : logs.map((log) => (
-                  <tr key={log.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
-                      {fmtDate(log.created_at)}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <div className="font-medium text-slate-700 text-xs">{log.user_name}</div>
-                      {log.user_id && (
-                        <div className="text-slate-400 text-xs">ID: {log.user_id}</div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <ActionBadge action={log.action} />
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-600">
-                      <span className="bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-mono">
-                        {log.target_type}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-700 max-w-[200px] truncate">
-                      <span title={log.target_name}>{log.target_name}</span>
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-500 font-mono whitespace-nowrap">
-                      {log.ip_address ?? '—'}
-                    </td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Pagination */}
-        {!isLoading && lastPage > 1 && (
-          <div className="flex items-center justify-between px-4 py-3 border-t border-slate-100 bg-slate-50">
-            <span className="text-xs text-slate-500">
-              หน้า {page} / {lastPage}
-            </span>
-            <div className="flex gap-1">
-              <button
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                disabled={page === 1}
-                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              {Array.from({ length: Math.min(lastPage, 7) }, (_, i) => {
-                let p = i + 1
-                if (lastPage > 7) {
-                  const start = Math.max(1, Math.min(page - 3, lastPage - 6))
-                  p = start + i
-                }
-                return (
-                  <button
-                    key={p}
-                    onClick={() => setPage(p)}
-                    className={`min-w-[2rem] h-8 rounded-lg text-xs font-medium border transition-colors ${
-                      p === page
-                        ? 'bg-violet-600 text-white border-violet-600'
-                        : 'border-slate-200 text-slate-600 hover:bg-white'
-                    }`}
-                  >
-                    {p}
-                  </button>
-                )
-              })}
-              <button
-                onClick={() => setPage((p) => Math.min(lastPage, p + 1))}
-                disabled={page === lastPage}
-                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
+        <DataGrid<AuditLog>
+          rowData={logs}
+          columnDefs={AUDIT_LOG_COLUMNS}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบข้อมูล Audit Log</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? page}
+          lastPage={lastPage}
+          total={total}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
     </div>
   )

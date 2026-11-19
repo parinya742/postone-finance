@@ -13,6 +13,9 @@ type Props = {
 
 /** Footer bar for server-paginated (Laravel `paginate()`) tables. */
 export default function ServerPagination({ page, lastPage, total, perPage, onPageChange, onPerPageChange }: Props) {
+  // Keep a page's original default size (e.g. 12, 15) selectable alongside the standard ones.
+  const sizes = PAGE_SIZES.includes(perPage) ? PAGE_SIZES : [perPage, ...PAGE_SIZES].sort((a, b) => a - b)
+
   return (
     <div className="px-5 py-3 border-t border-slate-100 flex flex-wrap gap-3 items-center justify-between text-sm text-slate-500">
       <div className="flex items-center gap-3">
@@ -24,7 +27,7 @@ export default function ServerPagination({ page, lastPage, total, perPage, onPag
           onChange={(e) => onPerPageChange(Number(e.target.value))}
           className="px-2 py-1 border border-slate-300 rounded-lg text-sm"
         >
-          {PAGE_SIZES.map((n) => <option key={n} value={n}>{n} / หน้า</option>)}
+          {sizes.map((n) => <option key={n} value={n}>{n} / หน้า</option>)}
         </select>
       </div>
       <div className="flex gap-2">

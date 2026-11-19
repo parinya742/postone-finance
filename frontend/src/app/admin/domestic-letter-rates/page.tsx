@@ -3,9 +3,13 @@
 import api from '@/lib/api'
 import { DomesticLetterRate, DomesticLetterRatesResponse } from '@/lib/types'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState, useEffect } from 'react'
-import { Plus, Pencil, Trash2, Lock, Package, X, Save } from 'lucide-react'
+import { useState, useEffect, useMemo } from 'react'
+import { Plus, Pencil, Trash2, Lock, X, Save } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+
+const fmtNum = (v: number) => v.toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
 
 const EMPTY_FORM = { weight: '', rate: '' }
 
@@ -148,6 +152,88 @@ export default function DomesticLetterRatesPage() {
     }
   }
 
+  const offset = Number(offsetInput) || 0
+  const canEdit = can('domestic-letter-rates.edit')
+  const canDelete = can('domestic-letter-rates.delete')
+  const deleteMutate = deleteItem.mutate
+
+  const columnDefs = useMemo<ColDef<DomesticLetterRate>[]>(
+    () => [
+      {
+        colId: 'index',
+        headerName: '#',
+        width: 70,
+        sortable: false,
+        cellClass: 'text-center text-xs text-slate-400',
+        valueGetter: (p) => (p.node?.rowIndex ?? 0) + 1,
+      },
+      {
+        colId: 'weight',
+        headerName: 'น้ำหนัก (กิโลกรัม)',
+        flex: 1,
+        minWidth: 140,
+        type: 'rightAligned',
+        cellClass: 'font-mono text-slate-700',
+        valueGetter: (p) => Number(p.data?.weight),
+        valueFormatter: (p) => fmtNum(p.value),
+      },
+      {
+        colId: 'rate',
+        headerName: 'อัตราฐาน (บาท)',
+        flex: 1,
+        minWidth: 140,
+        type: 'rightAligned',
+        cellClass: 'text-slate-600',
+        valueGetter: (p) => Number(p.data?.rate),
+        valueFormatter: (p) => fmtNum(p.value),
+      },
+      {
+        colId: 'displayRate',
+        headerName: `อัตรารวม (+ Input ${offset !== 0 ? (offset > 0 ? `+${offset}` : offset) : '0'})`,
+        flex: 1,
+        minWidth: 180,
+        type: 'rightAligned',
+        cellClass: `font-semibold ${offset !== 0 ? 'text-blue-700' : 'text-slate-800'}`,
+        valueGetter: (p) => Number(p.data?.rate) + offset,
+        valueFormatter: (p) => fmtNum(p.value),
+      },
+      {
+        colId: 'actions',
+        headerName: '',
+        width: 90,
+        pinned: 'right',
+        sortable: false,
+        resizable: false,
+        cellRenderer: ({ data: item }: ICellRendererParams<DomesticLetterRate>) =>
+          item ? (
+            <div className="flex items-center justify-end gap-1 h-full">
+              {canEdit && (
+                <button
+                  onClick={() => { setEditingItem(item); setShowForm(true) }}
+                  className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                >
+                  <Pencil className="w-4 h-4" />
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  onClick={() => {
+                    if (confirm(`ลบอัตราน้ำหนัก ${item.weight}?`)) {
+                      deleteMutate(item.id)
+                    }
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          ) : null,
+      },
+    ],
+    [offset, canEdit, canDelete, deleteMutate],
+  )
+
   if (!can('domestic-letter-rates.view')) {
     return (
       <div className="flex flex-col items-center justify-center h-64 text-slate-400">
@@ -158,7 +244,6 @@ export default function DomesticLetterRatesPage() {
   }
 
   const rates = data?.data ?? []
-  const offset = Number(offsetInput) || 0
 
   return (
     <div className="space-y-6">
@@ -216,84 +301,14 @@ export default function DomesticLetterRatesPage() {
       </div>
 
       {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="text-center px-4 py-3 font-medium text-slate-600 whitespace-nowrap w-16">#</th>
-              <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">น้ำหนัก (กิโลกรัม)</th>
-              <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">อัตราฐาน (บาท)</th>
-              <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">
-                อัตรารวม (+ Input {offset !== 0 ? (offset > 0 ? `+${offset}` : offset) : '0'})
-              </th>
-              <th className="px-4 py-3 w-20" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {isLoading ? (
-              [...Array(10)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(5)].map((_, j) => (
-                    <td key={j} className="px-4 py-3">
-                      <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : rates.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="px-5 py-12 text-center text-slate-400">
-                  <Package className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  ไม่พบข้อมูล
-                </td>
-              </tr>
-            ) : (
-              rates.map((item, idx) => {
-                const displayRate = Number(item.rate) + offset 
-                return (
-                  <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-4 py-2.5 text-center text-xs text-slate-400">{idx + 1}</td>
-                    <td className="px-4 py-2.5 text-right font-mono text-slate-700">
-                      {Number(item.weight).toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                    </td>
-                    <td className="px-4 py-2.5 text-right text-slate-600">
-                      {Number(item.rate).toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      <span className={`font-semibold ${offset !== 0 ? 'text-blue-700' : 'text-slate-800'}`}>
-                        {displayRate.toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex items-center justify-end gap-1">
-                        {can('domestic-letter-rates.edit') && (
-                          <button
-                            onClick={() => { setEditingItem(item); setShowForm(true) }}
-                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                        )}
-                        {can('domestic-letter-rates.delete') && (
-                          <button
-                            onClick={() => {
-                              if (confirm(`ลบอัตราน้ำหนัก ${item.weight}?`)) {
-                                deleteItem.mutate(item.id)
-                              }
-                            }}
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })
-            )}
-          </tbody>
-        </table>
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<DomesticLetterRate>
+          rowData={rates}
+          columnDefs={columnDefs}
+          getRowId={(p) => String(p.data.id)}
+          initialLoading={isLoading}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบข้อมูล</span>'
+        />
       </div>
 
       {showForm && (

@@ -2,14 +2,17 @@
 
 import api from '@/lib/api'
 import { User, Role, PaginatedResponse } from '@/lib/types'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { Plus, Pencil, Trash2, Search, Lock, UserCheck, UserX } from 'lucide-react'
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useState, useMemo } from 'react'
+import { Plus, Pencil, Trash2, Search, Lock } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
 import UserFormModal from '@/components/rbac/UserFormModal'
 import ConfirmModal from '@/components/ui/ConfirmModal'
 import clsx from 'clsx'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 const STATUS_COLORS: Record<string, string> = {
   active: 'bg-green-100 text-green-700',
@@ -35,12 +38,14 @@ export default function UsersPage() {
   const [editingUser, setEditingUser] = useState<User | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [deletingUser, setDeletingUser] = useState<User | null>(null)
+  const [perPage, setPerPage] = useState(12)
 
-  const { data, isLoading } = useQuery<PaginatedResponse<User>>({
-    queryKey: ['users', search, statusFilter, page],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<User>>({
+    queryKey: ['users', search, statusFilter, page, perPage],
     queryFn: () =>
-      api.get('/users', { params: { search, status: statusFilter, page, per_page: 12 } }).then((r) => r.data),
+      api.get('/users', { params: { search, status: statusFilter, page, per_page: perPage } }).then((r) => r.data),
     enabled: can('users.view'),
+    placeholderData: keepPreviousData,
   })
 
   const { data: rolesData } = useQuery<Role[]>({
@@ -57,6 +62,101 @@ export default function UsersPage() {
     },
     onError: () => addToast('ลบผู้ใช้ไม่สำเร็จ', 'error'),
   })
+
+  const canEdit = can('users.edit')
+  const canDelete = can('users.delete')
+
+  const columnDefs = useMemo<ColDef<User>[]>(
+    () => [
+      {
+        field: 'name',
+        headerName: 'ผู้ใช้',
+        flex: 1,
+        minWidth: 220,
+        autoHeight: true,
+        cellRenderer: ({ data: user }: ICellRendererParams<User>) =>
+          user ? (
+            <div className="py-2 leading-tight">
+              <p className="font-medium text-gray-900">{user.name}</p>
+              <p className="text-gray-400 text-xs">{user.email}</p>
+            </div>
+          ) : null,
+      },
+      {
+        colId: 'roles',
+        headerName: 'Roles',
+        flex: 1,
+        minWidth: 200,
+        sortable: false,
+        autoHeight: true,
+        cellRenderer: ({ data: user }: ICellRendererParams<User>) =>
+          user ? (
+            <div className="flex flex-wrap gap-1 py-2 leading-normal">
+              {user.roles?.map((role) => (
+                <span
+                  key={role.id}
+                  className="px-2 py-0.5 rounded-full text-xs font-medium text-white"
+                  style={{ backgroundColor: role.color }}
+                >
+                  {role.name}
+                </span>
+              ))}
+              {(!user.roles || user.roles.length === 0) && (
+                <span className="text-gray-400 text-xs">ไม่มี Role</span>
+              )}
+            </div>
+          ) : null,
+      },
+      {
+        field: 'status',
+        headerName: 'สถานะ',
+        width: 140,
+        cellRenderer: ({ data: user }: ICellRendererParams<User>) =>
+          user ? (
+            <span className={clsx('px-2.5 py-1 rounded-full text-xs font-medium', STATUS_COLORS[user.status])}>
+              {STATUS_LABELS[user.status] ?? user.status}
+            </span>
+          ) : null,
+      },
+      {
+        field: 'last_login_at',
+        headerName: 'เข้าสู่ระบบล่าสุด',
+        width: 160,
+        cellClass: 'text-gray-400 text-xs',
+        valueFormatter: (p) => (p.value ? new Date(p.value).toLocaleDateString('th-TH') : '—'),
+      },
+      {
+        colId: 'actions',
+        headerName: '',
+        width: 100,
+        pinned: 'right',
+        sortable: false,
+        resizable: false,
+        cellRenderer: ({ data: user }: ICellRendererParams<User>) =>
+          user ? (
+            <div className="flex items-center justify-end gap-1 h-full">
+              {canEdit && (
+                <button
+                  onClick={() => { setEditingUser(user); setShowForm(true) }}
+                  className="p-1.5 text-gray-400 hover:text-violet-600 hover:bg-violet-50 rounded transition-colors"
+                >
+                  <Pencil className="w-4 h-4" />
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  onClick={() => setDeletingUser(user)}
+                  className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          ) : null,
+      },
+    ],
+    [canEdit, canDelete],
+  )
 
   if (!can('users.view')) {
     return (
@@ -111,111 +211,21 @@ export default function UsersPage() {
       </div>
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
-        <table className="w-full text-sm">
-          <thead className="bg-gray-50 border-b border-gray-200">
-            <tr>
-              <th className="text-left px-5 py-3 font-medium text-gray-600">ผู้ใช้</th>
-              <th className="text-left px-5 py-3 font-medium text-gray-600">Roles</th>
-              <th className="text-left px-5 py-3 font-medium text-gray-600">สถานะ</th>
-              <th className="text-left px-5 py-3 font-medium text-gray-600">เข้าสู่ระบบล่าสุด</th>
-              <th className="px-5 py-3" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-100">
-            {isLoading ? (
-              [...Array(5)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(5)].map((_, j) => (
-                    <td key={j} className="px-5 py-4">
-                      <div className="h-4 bg-gray-100 rounded animate-pulse" />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : users.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="px-5 py-12 text-center text-gray-400">ไม่พบผู้ใช้</td>
-              </tr>
-            ) : (
-              users.map((user) => (
-                <tr key={user.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="px-5 py-4">
-                    <div>
-                      <p className="font-medium text-gray-900">{user.name}</p>
-                      <p className="text-gray-400 text-xs">{user.email}</p>
-                    </div>
-                  </td>
-                  <td className="px-5 py-4">
-                    <div className="flex flex-wrap gap-1">
-                      {user.roles?.map((role) => (
-                        <span
-                          key={role.id}
-                          className="px-2 py-0.5 rounded-full text-xs font-medium text-white"
-                          style={{ backgroundColor: role.color }}
-                        >
-                          {role.name}
-                        </span>
-                      ))}
-                      {(!user.roles || user.roles.length === 0) && (
-                        <span className="text-gray-400 text-xs">ไม่มี Role</span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-5 py-4">
-                    <span className={clsx('px-2.5 py-1 rounded-full text-xs font-medium', STATUS_COLORS[user.status])}>
-                      {STATUS_LABELS[user.status] ?? user.status}
-                    </span>
-                  </td>
-                  <td className="px-5 py-4 text-gray-400 text-xs">
-                    {user.last_login_at ? new Date(user.last_login_at).toLocaleDateString('th-TH') : '—'}
-                  </td>
-                  <td className="px-5 py-4">
-                    <div className="flex items-center justify-end gap-1">
-                      {can('users.edit') && (
-                        <button
-                          onClick={() => { setEditingUser(user); setShowForm(true) }}
-                          className="p-1.5 text-gray-400 hover:text-violet-600 hover:bg-violet-50 rounded transition-colors"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                      )}
-                      {can('users.delete') && (
-                        <button
-                          onClick={() => setDeletingUser(user)}
-                          className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-gray-100 flex items-center justify-between text-sm text-gray-500">
-            <span>หน้า {data.current_page} จาก {data.last_page}</span>
-            <div className="flex gap-2">
-              <button
-                disabled={page === 1}
-                onClick={() => setPage((p) => p - 1)}
-                className="px-3 py-1.5 border border-gray-300 rounded-lg disabled:opacity-50 hover:bg-gray-50"
-              >
-                ก่อนหน้า
-              </button>
-              <button
-                disabled={page === data.last_page}
-                onClick={() => setPage((p) => p + 1)}
-                className="px-3 py-1.5 border border-gray-300 rounded-lg disabled:opacity-50 hover:bg-gray-50"
-              >
-                ถัดไป
-              </button>
-            </div>
-          </div>
-        )}
+        <DataGrid<User>
+          rowData={users}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-gray-400 text-sm">ไม่พบผู้ใช้</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
 
       {showForm && (
