@@ -4,14 +4,17 @@ import api from '@/lib/api'
 import {
   LazadaSvcTransaction, LazadaSvcSummary, LazadaSvcOptions, LazadaShop, PaginatedResponse,
 } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { Suspense, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Search, Download, ChevronDown, ChevronUp, X } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import * as XLSX from 'xlsx'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 import {
-  fmtAmt, TH, TD, AmountCell, StatusBadge, SapInput, inputCls, ErpNoAccess, ErpPagination,
+  fmtAmt, AmountCell, StatusBadge, SapInput, inputCls, ErpNoAccess,
 } from '@/components/erp'
 
 type SvcResponse = PaginatedResponse<LazadaSvcTransaction> & { summary: LazadaSvcSummary }
@@ -84,6 +87,64 @@ function SummaryStrip({ summary, loading }: { summary?: LazadaSvcSummary; loadin
   )
 }
 
+// ── Columns ───────────────────────────────────────────────────────────────────
+
+type SvcCell = ICellRendererParams<LazadaSvcTransaction>
+
+const COLUMNS: ColDef<LazadaSvcTransaction>[] = [
+  {
+    field: 'credit_transaction_time', headerName: 'Credit Tx Time', width: 140,
+    cellClass: 'text-[#6A6D70] whitespace-nowrap',
+    valueFormatter: p => fmtDateTime(p.value ?? null),
+  },
+  {
+    field: 'shop_name', headerName: 'ร้านค้า', width: 170, autoHeight: true,
+    cellRenderer: ({ data: t }: SvcCell) => t ? (
+      <div className="py-1.5 leading-tight">
+        <p className="font-semibold truncate max-w-[150px]" title={t.shop_name ?? ''}>{t.shop_name ?? '—'}</p>
+        <span className="text-[10px] text-[#6A6D70] font-mono">{t.seller_key}</span>
+      </div>
+    ) : null,
+  },
+  {
+    field: 'operation', headerName: 'Operation', width: 120, cellClass: 'text-center',
+    cellRenderer: ({ value }: SvcCell) => <StatusBadge value={value ?? null} colorMap={OPERATION_COLORS} />,
+  },
+  {
+    field: 'amount', headerName: 'Amount (฿)', width: 120, type: 'rightAligned',
+    comparator: (a, b) => (num(a) ?? 0) - (num(b) ?? 0),
+    cellRenderer: ({ value }: SvcCell) => <AmountCell value={num(value ?? null)} />,
+  },
+  { field: 'business_type', headerName: 'Business Type', width: 130, cellClass: 'text-[#6A6D70]' },
+  {
+    field: 'program', headerName: 'Program / Objective', width: 170, autoHeight: true,
+    cellRenderer: ({ data: t }: SvcCell) => t ? (
+      <div className="py-1.5 leading-tight">
+        <p className="font-mono text-[10px]">{t.program ?? '—'}</p>
+        {t.objective && t.objective !== t.program && (
+          <p className="font-mono text-[10px] text-[#6A6D70]">{t.objective}</p>
+        )}
+      </div>
+    ) : null,
+  },
+  {
+    field: 'order_number', headerName: 'Order Number', width: 150, autoHeight: true,
+    cellRenderer: ({ data: t }: SvcCell) => t ? (
+      <div className="py-1.5 leading-tight">
+        <p className="font-mono text-[10px] text-[#0064D9]">{t.order_number ?? '—'}</p>
+        {t.order_line_id && <p className="font-mono text-[10px] text-[#6A6D70]">Line {t.order_line_id}</p>}
+      </div>
+    ) : null,
+  },
+  { field: 'promotion_id', headerName: 'Promotion ID', width: 150, cellClass: 'font-mono text-[10px]' },
+  { field: 'statement_id', headerName: 'Statement ID', width: 140, cellClass: 'font-mono text-[10px] text-[#6A6D70]' },
+  {
+    field: 'order_create_time', headerName: 'Order Create Time', width: 140,
+    cellClass: 'text-[#6A6D70] whitespace-nowrap',
+    valueFormatter: p => fmtDateTime(p.value ?? null),
+  },
+]
+
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 function LazadaPromotionContent() {
@@ -92,6 +153,7 @@ function LazadaPromotionContent() {
 
   const [search, setSearch]       = useState('')
   const [page, setPage]           = useState(1)
+  const [perPage, setPerPage]     = useState(50)
   const [sellerKey, setSellerKey] = useState('')
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate]     = useState('')
@@ -127,10 +189,11 @@ function LazadaPromotionContent() {
     enabled: can('lazada-promotion.view'),
   })
 
-  const { data, isLoading } = useQuery<SvcResponse>({
-    queryKey: ['lazada-svc-transactions', page, filterParams],
-    queryFn: () => api.get('/lazada/svc-transactions', { params: { ...filterParams, page, per_page: 50 } }).then(r => r.data),
+  const { data, isLoading, isFetching } = useQuery<SvcResponse>({
+    queryKey: ['lazada-svc-transactions', page, perPage, filterParams],
+    queryFn: () => api.get('/lazada/svc-transactions', { params: { ...filterParams, page, per_page: perPage } }).then(r => r.data),
     enabled: can('lazada-promotion.view'),
+    placeholderData: keepPreviousData,
   })
 
   // ── Export ────────────────────────────────────────────────────────────────
@@ -187,7 +250,6 @@ function LazadaPromotionContent() {
 
   const hasAdvFilter = !!(program || objective)
   const hasFilter    = !!(search || sellerKey || startDate || endDate || operation || fileId || hasAdvFilter)
-  const colCount     = 10
 
   return (
     <div className="space-y-0 text-[#32363A]">
@@ -325,70 +387,22 @@ function LazadaPromotionContent() {
       <SummaryStrip summary={data?.summary} loading={isLoading} />
 
       {/* ══ Data Table ════════════════════════════════════════════════════════ */}
-      <div className="bg-white border border-[#D9D9D9] border-t-0 overflow-x-auto mt-3">
-        <table className="w-full text-xs border-collapse min-w-[1300px]">
-          <thead>
-            <tr className="bg-[#F2F4F7] border-b-2 border-[#0070F2]">
-              <TH w="130px">Credit Tx Time</TH>
-              <TH w="150px">ร้านค้า</TH>
-              <TH w="110px" center>Operation</TH>
-              <TH w="110px" right>Amount (฿)</TH>
-              <TH w="120px">Business Type</TH>
-              <TH w="150px">Program / Objective</TH>
-              <TH w="140px">Order Number</TH>
-              <TH w="140px">Promotion ID</TH>
-              <TH w="130px">Statement ID</TH>
-              <TH w="130px">Order Create Time</TH>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
-              [...Array(10)].map((_, i) => (
-                <tr key={i} className="border-b border-[#EBEBEB]">
-                  {[...Array(colCount)].map((_, j) => (
-                    <td key={j} className="px-2.5 py-1.5 border-r border-[#EBEBEB]">
-                      <div className="h-2.5 bg-[#F2F4F7] rounded animate-pulse" />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={colCount} className="px-5 py-12 text-center text-[#6A6D70] text-sm">
-                  ไม่พบรายการที่ตรงกับเงื่อนไขที่เลือก
-                </td>
-              </tr>
-            ) : (
-              items.map(t => (
-                <tr key={t.id} className="border-b border-[#EBEBEB] hover:bg-[#F9FAFB] transition-colors">
-                  <TD><span className="text-[#6A6D70] whitespace-nowrap">{fmtDateTime(t.credit_transaction_time)}</span></TD>
-                  <TD>
-                    <p className="font-semibold truncate max-w-[150px]" title={t.shop_name ?? ''}>{t.shop_name ?? '—'}</p>
-                    <span className="text-[10px] text-[#6A6D70] font-mono">{t.seller_key}</span>
-                  </TD>
-                  <TD center><StatusBadge value={t.operation} colorMap={OPERATION_COLORS} /></TD>
-                  <TD right><AmountCell value={num(t.amount)} /></TD>
-                  <TD><span className="text-[#6A6D70]">{t.business_type ?? '—'}</span></TD>
-                  <TD>
-                    <p className="font-mono text-[10px]">{t.program ?? '—'}</p>
-                    {t.objective && t.objective !== t.program && (
-                      <p className="font-mono text-[10px] text-[#6A6D70]">{t.objective}</p>
-                    )}
-                  </TD>
-                  <TD>
-                    <p className="font-mono text-[10px] text-[#0064D9]">{t.order_number ?? '—'}</p>
-                    {t.order_line_id && <p className="font-mono text-[10px] text-[#6A6D70]">Line {t.order_line_id}</p>}
-                  </TD>
-                  <TD><span className="font-mono text-[10px]">{t.promotion_id ?? '—'}</span></TD>
-                  <TD><span className="font-mono text-[10px] text-[#6A6D70]">{t.statement_id}</span></TD>
-                  <TD><span className="text-[#6A6D70] whitespace-nowrap">{fmtDateTime(t.order_create_time)}</span></TD>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-
-        {data && <ErpPagination data={data} page={page} setPage={setPage} />}
+      <div className="bg-white border border-[#D9D9D9] border-t-0 overflow-hidden mt-3">
+        <DataGrid<LazadaSvcTransaction>
+          rowData={items}
+          columnDefs={COLUMNS}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-[#6A6D70] text-sm">ไม่พบรายการที่ตรงกับเงื่อนไขที่เลือก</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={n => { setPerPage(n); setPage(1) }}
+        />
       </div>
     </div>
   )

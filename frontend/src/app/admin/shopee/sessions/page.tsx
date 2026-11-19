@@ -3,13 +3,15 @@
 import api from '@/lib/api'
 import { ShopeeSession, AuditLog, PaginatedResponse } from '@/lib/types'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import {
   Plus, Pencil, Trash2, Search, Lock, X, Cookie,
   CheckCircle2, AlertTriangle, XCircle, ClipboardList, Eye, EyeOff, RefreshCw,
   PlayCircle, Loader2, MonitorCheck, MousePointerClick,
 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams, RowClassParams, RowStyle } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
 
 // ---- Status badge ----
 
@@ -426,6 +428,13 @@ function SessionModal({
 
 // ---- Page ----
 
+/** Tint expired / warning rows (was bg-red-50/40 and bg-yellow-50/30). */
+function getRowStyle(p: RowClassParams<ShopeeSession>): RowStyle | undefined {
+  if (p.data?.status === 'expired') return { backgroundColor: 'rgba(254, 242, 242, 0.4)' }
+  if (p.data?.status === 'warning') return { backgroundColor: 'rgba(254, 252, 232, 0.3)' }
+  return undefined
+}
+
 export default function ShopeeSessionsPage() {
   const { can } = useAuth()
   const qc = useQueryClient()
@@ -461,6 +470,113 @@ export default function ShopeeSessionsPage() {
       qc.invalidateQueries({ queryKey: ['shopee-session-audit'] })
     },
   })
+
+  const canEdit = can('shopee-sessions.edit')
+  const canDelete = can('shopee-sessions.delete')
+  const deleteMutate = deleteItem.mutate
+
+  const columnDefs = useMemo<ColDef<ShopeeSession>[]>(
+    () => [
+      {
+        colId: 'shop',
+        headerName: 'ร้านค้า',
+        valueGetter: (p) => p.data?.shop_name ?? p.data?.seller_key,
+        flex: 1,
+        minWidth: 200,
+        autoHeight: true,
+        cellRenderer: ({ data: item }: ICellRendererParams<ShopeeSession>) =>
+          item ? (
+            <div className="py-2 leading-tight">
+              <p className="font-semibold text-slate-800">
+                {item.shop_name ?? <span className="text-slate-400 italic text-xs">ไม่พบร้านค้า</span>}
+              </p>
+              <span className="font-mono text-xs text-orange-700 bg-orange-50 px-1.5 py-0.5 rounded mt-0.5 inline-block">
+                {item.seller_key}
+              </span>
+            </div>
+          ) : null,
+      },
+      {
+        field: 'cookie_preview',
+        headerName: 'Cookie Preview',
+        width: 220,
+        tooltipField: 'cookie_preview',
+        cellClass: 'font-mono text-xs text-slate-400',
+      },
+      {
+        field: 'cookie_length',
+        headerName: 'ขนาด Cookie',
+        width: 130,
+        cellClass: 'text-center text-xs text-slate-500',
+        valueFormatter: (p) => `${(p.value ?? 0).toLocaleString()} chars`,
+      },
+      {
+        field: 'status',
+        headerName: 'สถานะ',
+        width: 220,
+        cellClass: 'text-center',
+        cellRenderer: ({ data: item }: ICellRendererParams<ShopeeSession>) =>
+          item ? <StatusBadge session={item} /> : null,
+      },
+      {
+        field: 'updated_at',
+        headerName: 'อัพเดทล่าสุด',
+        width: 160,
+        cellClass: 'text-xs text-slate-500',
+        valueFormatter: (p) =>
+          p.value
+            ? new Date(p.value).toLocaleString('th-TH', {
+                day: '2-digit', month: 'short', year: '2-digit',
+                hour: '2-digit', minute: '2-digit',
+              })
+            : '—',
+      },
+      {
+        colId: 'actions',
+        headerName: '',
+        width: 120,
+        pinned: 'right',
+        sortable: false,
+        resizable: false,
+        cellRenderer: ({ data: item }: ICellRendererParams<ShopeeSession>) =>
+          item ? (
+            <div className="flex items-center justify-end gap-1 h-full">
+              {canEdit && (
+                <button
+                  onClick={() => setTriggerItem(item)}
+                  title="Trigger Capture"
+                  className="p-1.5 text-slate-400 hover:text-green-600 hover:bg-green-50 rounded transition-colors"
+                >
+                  <PlayCircle className="w-4 h-4" />
+                </button>
+              )}
+              {canEdit && (
+                <button
+                  onClick={() => { setEditingItem(item); setShowForm(true) }}
+                  title="อัพเดท Cookie"
+                  className="p-1.5 text-slate-400 hover:text-orange-500 hover:bg-orange-50 rounded transition-colors"
+                >
+                  <Pencil className="w-4 h-4" />
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  onClick={() => {
+                    if (confirm(`ลบ Session "${item.seller_key}"?`)) {
+                      deleteMutate(item.id)
+                    }
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          ) : null,
+      },
+    ],
+    [canEdit, canDelete, deleteMutate],
+  )
 
   if (!can('shopee-sessions.view')) {
     return (
@@ -541,108 +657,14 @@ export default function ShopeeSessionsPage() {
         />
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">ร้านค้า</th>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">Cookie Preview</th>
-                <th className="text-center px-5 py-3 font-medium text-slate-600">ขนาด Cookie</th>
-                <th className="text-center px-5 py-3 font-medium text-slate-600">สถานะ</th>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">อัพเดทล่าสุด</th>
-                <th className="px-5 py-3" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {isLoading ? (
-                [...Array(3)].map((_, i) => (
-                  <tr key={i}>
-                    {[...Array(6)].map((_, j) => (
-                      <td key={j} className="px-5 py-4">
-                        <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-5 py-12 text-center text-slate-400">
-                    <Cookie className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    ไม่พบ Session — กดปุ่ม &ldquo;เพิ่ม Session&rdquo; เพื่อเริ่มต้น
-                  </td>
-                </tr>
-              ) : (
-                items.map((item) => (
-                  <tr
-                    key={item.id}
-                    className={`hover:bg-slate-50 transition-colors ${item.status === 'expired' ? 'bg-red-50/40' : item.status === 'warning' ? 'bg-yellow-50/30' : ''}`}
-                  >
-                    <td className="px-5 py-4">
-                      <p className="font-semibold text-slate-800">
-                        {item.shop_name ?? <span className="text-slate-400 italic text-xs">ไม่พบร้านค้า</span>}
-                      </p>
-                      <span className="font-mono text-xs text-orange-700 bg-orange-50 px-1.5 py-0.5 rounded mt-0.5 inline-block">
-                        {item.seller_key}
-                      </span>
-                    </td>
-                    <td className="px-5 py-4 font-mono text-xs text-slate-400 max-w-[200px] truncate">
-                      {item.cookie_preview ?? '—'}
-                    </td>
-                    <td className="px-5 py-4 text-center text-xs text-slate-500">
-                      {item.cookie_length.toLocaleString()} chars
-                    </td>
-                    <td className="px-5 py-4 text-center">
-                      <StatusBadge session={item} />
-                    </td>
-                    <td className="px-5 py-4 text-xs text-slate-500">
-                      {item.updated_at
-                        ? new Date(item.updated_at).toLocaleString('th-TH', {
-                            day: '2-digit', month: 'short', year: '2-digit',
-                            hour: '2-digit', minute: '2-digit',
-                          })
-                        : '—'}
-                    </td>
-                    <td className="px-5 py-4">
-                      <div className="flex items-center justify-end gap-1">
-                        {can('shopee-sessions.edit') && (
-                          <button
-                            onClick={() => setTriggerItem(item)}
-                            title="Trigger Capture"
-                            className="p-1.5 text-slate-400 hover:text-green-600 hover:bg-green-50 rounded transition-colors"
-                          >
-                            <PlayCircle className="w-4 h-4" />
-                          </button>
-                        )}
-                        {can('shopee-sessions.edit') && (
-                          <button
-                            onClick={() => { setEditingItem(item); setShowForm(true) }}
-                            title="อัพเดท Cookie"
-                            className="p-1.5 text-slate-400 hover:text-orange-500 hover:bg-orange-50 rounded transition-colors"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                        )}
-                        {can('shopee-sessions.delete') && (
-                          <button
-                            onClick={() => {
-                              if (confirm(`ลบ Session "${item.seller_key}"?`)) {
-                                deleteItem.mutate(item.id)
-                              }
-                            }}
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<ShopeeSession>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          getRowStyle={getRowStyle}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบ Session — กดปุ่ม &ldquo;เพิ่ม Session&rdquo; เพื่อเริ่มต้น</span>'
+        />
       </div>
 
       <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-700 space-y-1">

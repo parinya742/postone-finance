@@ -2,14 +2,17 @@
 
 import api from "@/lib/api";
 import { LineGroupMedia, PaginatedResponse } from "@/lib/types";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, useEffect } from "react";
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { useRef, useState, useEffect, useMemo } from "react";
 import {
-  Search, Lock, Image, Film, ExternalLink, Trash2,
+  Search, Lock, Film, ExternalLink, Trash2,
   X, RotateCcw, Upload, User, ChevronLeft, ChevronRight,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import clsx from "clsx";
+import type { ColDef, ICellRendererParams } from "ag-grid-community";
+import DataGrid from "@/components/ui/DataGrid";
+import ServerPagination from "@/components/ui/ServerPagination";
 
 const CONTENT_COLORS: Record<string, string> = {
   image: "bg-purple-100 text-purple-700",
@@ -44,6 +47,7 @@ export default function LineMediaPage() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(20);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
   // Import state
@@ -56,8 +60,8 @@ export default function LineMediaPage() {
 
   const resetPage = () => setPage(1);
 
-  const { data, isLoading } = useQuery<PaginatedResponse<LineGroupMedia>>({
-    queryKey: ["line-media", search, contentType, trashed, dateFrom, dateTo, page],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<LineGroupMedia>>({
+    queryKey: ["line-media", search, contentType, trashed, dateFrom, dateTo, page, perPage],
     queryFn: () =>
       api
         .get("/line-media", {
@@ -68,11 +72,12 @@ export default function LineMediaPage() {
             date_from: dateFrom || undefined,
             date_to: dateTo || undefined,
             page,
-            per_page: 20,
+            per_page: perPage,
           },
         })
         .then((r) => r.data),
     enabled: can("line-media.view"),
+    placeholderData: keepPreviousData,
   });
 
   const deleteMutation = useMutation({
@@ -134,6 +139,169 @@ export default function LineMediaPage() {
     setImportGroupId("");
     setImportError("");
   }
+
+  const canDelete = can("line-media.delete");
+  const { mutate: restoreMedia, isPending: restorePending } = restoreMutation;
+  const { mutate: deleteMedia, isPending: deletePending } = deleteMutation;
+
+  const columnDefs = useMemo<ColDef<LineGroupMedia>[]>(() => {
+    const imageRows = (data?.data ?? []).filter((i) => i.content_type === "image");
+    return [
+      {
+        colId: "preview",
+        headerName: "Preview",
+        width: 90,
+        sortable: false,
+        autoHeight: true,
+        cellRenderer: ({ data: item }: ICellRendererParams<LineGroupMedia>) =>
+          item ? (
+            <div className="py-2">
+              {item.content_type === "image" ? (
+                <button onClick={() => setPreviewIndex(imageRows.findIndex((i) => i.id === item.id))} className="block">
+                  <img
+                    src={item.file_url}
+                    alt={item.message_id}
+                    className="w-12 h-12 object-cover rounded border border-slate-200 hover:opacity-80 transition-opacity"
+                    loading="lazy"
+                  />
+                </button>
+              ) : (
+                <div className="w-12 h-12 rounded border border-slate-200 bg-slate-100 flex items-center justify-center">
+                  <Film className="w-5 h-5 text-slate-400" />
+                </div>
+              )}
+            </div>
+          ) : null,
+      },
+      {
+        field: "message_id",
+        headerName: "Message ID",
+        width: 180,
+        autoHeight: true,
+        tooltipField: "message_id",
+        cellRenderer: ({ data: item }: ICellRendererParams<LineGroupMedia>) =>
+          item ? (
+            <div className="py-2 leading-tight">
+              <p className="font-mono text-xs text-slate-600 truncate">{item.message_id}</p>
+              {item.imported_by && (
+                <p className="flex items-center gap-1 text-[10px] text-indigo-500 mt-0.5">
+                  <User className="w-2.5 h-2.5" />
+                  {item.imported_by}
+                </p>
+              )}
+            </div>
+          ) : null,
+      },
+      {
+        field: "group_id",
+        headerName: "Group ID",
+        width: 180,
+        cellClass: "font-mono text-xs text-slate-500",
+        tooltipField: "group_id",
+      },
+      {
+        field: "content_type",
+        headerName: "ประเภท",
+        width: 150,
+        autoHeight: true,
+        cellRenderer: ({ data: item }: ICellRendererParams<LineGroupMedia>) =>
+          item ? (
+            <div className="flex flex-col gap-1 py-2 leading-normal">
+              <span
+                className={clsx(
+                  "inline-flex px-2.5 py-1 rounded-full text-xs font-medium w-fit",
+                  CONTENT_COLORS[item.content_type] ?? "bg-slate-100 text-slate-600"
+                )}
+              >
+                {item.content_type}
+                {item.file_extension && (
+                  <span className="ml-1 opacity-70">.{item.file_extension}</span>
+                )}
+              </span>
+              {item.imported_by && (
+                <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium bg-indigo-50 text-indigo-600 w-fit">
+                  Manual
+                </span>
+              )}
+            </div>
+          ) : null,
+      },
+      {
+        colId: "size",
+        headerName: "ขนาด / ระยะเวลา",
+        width: 140,
+        sortable: false,
+        cellClass: "text-slate-500 text-xs",
+        valueGetter: ({ data: item }) =>
+          !item
+            ? null
+            : item.content_type === "image" && item.width && item.height
+            ? `${item.width} × ${item.height}`
+            : item.content_type === "video" || item.content_type === "audio"
+            ? fmtDuration(item.duration_ms)
+            : "—",
+      },
+      {
+        field: "created_at",
+        headerName: "วันที่",
+        flex: 1,
+        minWidth: 150,
+        cellClass: "text-slate-400 text-xs whitespace-nowrap",
+        valueFormatter: (p) => fmtDate(p.value),
+      },
+      {
+        colId: "actions",
+        headerName: "",
+        width: 120,
+        pinned: "right",
+        sortable: false,
+        resizable: false,
+        cellRenderer: ({ data: item }: ICellRendererParams<LineGroupMedia>) =>
+          item ? (
+            <div className="flex items-center gap-1 h-full">
+              {item.deleted_at ? (
+                <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-600 leading-normal">
+                  ถูกลบ
+                </span>
+              ) : (
+                <a
+                  href={item.file_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                  title="เปิดไฟล์"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                </a>
+              )}
+              {canDelete && (
+                item.deleted_at ? (
+                  <button
+                    onClick={() => restoreMedia(item.id)}
+                    disabled={restorePending}
+                    className="p-1.5 text-slate-400 hover:text-green-600 hover:bg-green-50 rounded transition-colors disabled:opacity-40"
+                    title="กู้คืน"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => {
+                      if (confirm("ลบรายการนี้?")) deleteMedia(item.id);
+                    }}
+                    disabled={deletePending}
+                    className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors disabled:opacity-40"
+                    title="ลบ"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )
+              )}
+            </div>
+          ) : null,
+      },
+    ];
+  }, [data, canDelete, restoreMedia, restorePending, deleteMedia, deletePending]);
 
   if (!can("line-media.view")) {
     return (
@@ -249,173 +417,22 @@ export default function LineMediaPage() {
 
       {/* Table */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 w-16">Preview</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">Message ID</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">Group ID</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">ประเภท</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">ขนาด / ระยะเวลา</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">วันที่</th>
-              <th className="px-4 py-3 w-20" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {isLoading ? (
-              [...Array(6)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(7)].map((_, j) => (
-                    <td key={j} className="px-4 py-4">
-                      <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="px-4 py-12 text-center text-slate-400">
-                  <Image className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  ไม่พบข้อมูล
-                </td>
-              </tr>
-            ) : (
-              items.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                  {/* Thumbnail */}
-                  <td className="px-4 py-3">
-                    {item.content_type === "image" ? (
-                      <button onClick={() => setPreviewIndex(imageItems.findIndex((i) => i.id === item.id))} className="block">
-                        <img
-                          src={item.file_url}
-                          alt={item.message_id}
-                          className="w-12 h-12 object-cover rounded border border-slate-200 hover:opacity-80 transition-opacity"
-                          loading="lazy"
-                        />
-                      </button>
-                    ) : (
-                      <div className="w-12 h-12 rounded border border-slate-200 bg-slate-100 flex items-center justify-center">
-                        <Film className="w-5 h-5 text-slate-400" />
-                      </div>
-                    )}
-                  </td>
-                  {/* Message ID */}
-                  <td className="px-4 py-3 max-w-[160px]">
-                    <p className="font-mono text-xs text-slate-600 truncate">{item.message_id}</p>
-                    {item.imported_by && (
-                      <p className="flex items-center gap-1 text-[10px] text-indigo-500 mt-0.5">
-                        <User className="w-2.5 h-2.5" />
-                        {item.imported_by}
-                      </p>
-                    )}
-                  </td>
-                  {/* Group ID */}
-                  <td className="px-4 py-3 font-mono text-xs text-slate-500 max-w-[160px] truncate">
-                    {item.group_id}
-                  </td>
-                  {/* Type */}
-                  <td className="px-4 py-3">
-                    <div className="flex flex-col gap-1">
-                      <span
-                        className={clsx(
-                          "inline-flex px-2.5 py-1 rounded-full text-xs font-medium w-fit",
-                          CONTENT_COLORS[item.content_type] ?? "bg-slate-100 text-slate-600"
-                        )}
-                      >
-                        {item.content_type}
-                        {item.file_extension && (
-                          <span className="ml-1 opacity-70">.{item.file_extension}</span>
-                        )}
-                      </span>
-                      {item.imported_by && (
-                        <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium bg-indigo-50 text-indigo-600 w-fit">
-                          Manual
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  {/* Size / Duration */}
-                  <td className="px-4 py-3 text-slate-500 text-xs">
-                    {item.content_type === "image" && item.width && item.height
-                      ? `${item.width} × ${item.height}`
-                      : item.content_type === "video" || item.content_type === "audio"
-                      ? fmtDuration(item.duration_ms)
-                      : "—"}
-                  </td>
-                  {/* Date */}
-                  <td className="px-4 py-3 text-slate-400 text-xs whitespace-nowrap">
-                    {fmtDate(item.created_at)}
-                  </td>
-                  {/* Actions */}
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-1">
-                      {item.deleted_at ? (
-                        <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-600">
-                          ถูกลบ
-                        </span>
-                      ) : (
-                        <a
-                          href={item.file_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
-                          title="เปิดไฟล์"
-                        >
-                          <ExternalLink className="w-4 h-4" />
-                        </a>
-                      )}
-                      {can("line-media.delete") && (
-                        item.deleted_at ? (
-                          <button
-                            onClick={() => restoreMutation.mutate(item.id)}
-                            disabled={restoreMutation.isPending}
-                            className="p-1.5 text-slate-400 hover:text-green-600 hover:bg-green-50 rounded transition-colors disabled:opacity-40"
-                            title="กู้คืน"
-                          >
-                            <RotateCcw className="w-4 h-4" />
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => {
-                              if (confirm("ลบรายการนี้?")) deleteMutation.mutate(item.id);
-                            }}
-                            disabled={deleteMutation.isPending}
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors disabled:opacity-40"
-                            title="ลบ"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page}</span>
-            <div className="flex gap-2">
-              <button
-                disabled={page === 1}
-                onClick={() => setPage((p) => p - 1)}
-                className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50"
-              >
-                ก่อนหน้า
-              </button>
-              <button
-                disabled={page === data.last_page}
-                onClick={() => setPage((p) => p + 1)}
-                className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50"
-              >
-                ถัดไป
-              </button>
-            </div>
-          </div>
-        )}
+        <DataGrid<LineGroupMedia>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          getRowId={(p) => String(p.data.id)}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบข้อมูล</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); resetPage(); }}
+        />
       </div>
 
       {/* Image Preview Modal */}

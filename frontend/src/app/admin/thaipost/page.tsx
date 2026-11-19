@@ -2,12 +2,15 @@
 
 import api from "@/lib/api";
 import { ThailandPostAcceptance, PaginatedResponse } from "@/lib/types";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { useState } from "react";
-import { Search, Lock, Truck, Info, Download } from "lucide-react";
+import { Search, Lock, Info, Download } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import clsx from "clsx";
 import * as XLSX from "xlsx";
+import type { ColDef, ICellRendererParams } from "ag-grid-community";
+import DataGrid from "@/components/ui/DataGrid";
+import ServerPagination from "@/components/ui/ServerPagination";
 
 const SOURCE_COLORS: Record<string, string> = {
   zip_extracted: "bg-yellow-100 text-yellow-700",
@@ -46,6 +49,90 @@ function fmtNum(n: number | null, decimals = 2) {
   });
 }
 
+type Row = ThailandPostAcceptance;
+
+const mono = "font-mono text-xs";
+
+/** Static column set — no per-render values are read, so it lives at module level. */
+const columnDefs: ColDef<Row>[] = [
+  { field: "barcode", headerName: "Barcode", width: 150, cellClass: `${mono} text-blue-700` },
+  { field: "tr_number", headerName: "หมายเลข TR", width: 140, cellClass: `${mono} text-slate-600` },
+  {
+    field: "deposit_datetime",
+    headerName: "วันเวลาที่รับฝาก",
+    width: 150,
+    cellClass: "text-xs text-slate-500",
+    valueFormatter: (p) => fmtDate(p.value),
+  },
+  { field: "sender_name", headerName: "ผู้ฝากส่ง", width: 160, cellClass: "text-xs text-slate-700", tooltipField: "sender_name" },
+  { field: "recipient_name", headerName: "ผู้รับ", width: 160, cellClass: "text-xs text-slate-700", tooltipField: "recipient_name" },
+  { field: "recipient_phone", headerName: "เบอร์ผู้รับ", width: 120, cellClass: `${mono} text-slate-500` },
+  { field: "destination", headerName: "ปลายทาง", width: 140, cellClass: "text-xs text-slate-600", tooltipField: "destination" },
+  { field: "destination_code", headerName: "รหัสปลายทาง", width: 120, cellClass: "text-xs text-slate-500" },
+  { field: "destination_name", headerName: "ชื่อปลายทาง", width: 150, cellClass: "text-xs text-slate-600", tooltipField: "destination_name" },
+  { field: "service_name", headerName: "บริการ", width: 140, cellClass: "text-xs text-slate-600", tooltipField: "service_name" },
+  {
+    field: "weight_grams",
+    headerName: "น้ำหนัก (g)",
+    width: 110,
+    type: "rightAligned",
+    cellClass: "text-xs text-slate-600",
+    valueFormatter: (p) => fmtNum(p.value, 0),
+  },
+  {
+    field: "service_fee",
+    headerName: "ค่าบริการ",
+    width: 110,
+    type: "rightAligned",
+    cellClass: "text-xs text-slate-700",
+    valueFormatter: (p) => fmtNum(p.value),
+  },
+  {
+    field: "cod_amount",
+    headerName: "COD",
+    width: 110,
+    type: "rightAligned",
+    cellClass: "text-xs text-slate-700",
+    valueFormatter: (p) => fmtNum(p.value),
+  },
+  { field: "wallet_phone", headerName: "เบอร์ Wallet", width: 120, cellClass: `${mono} text-slate-500` },
+  {
+    colId: "office",
+    headerName: "ที่ทำการ",
+    width: 150,
+    cellClass: "text-xs text-slate-500",
+    valueGetter: (p) => p.data?.office_name ?? p.data?.office_code ?? null,
+    tooltipValueGetter: (p) => p.value,
+  },
+  {
+    field: "file_source_type",
+    headerName: "แหล่งข้อมูล",
+    width: 130,
+    cellRenderer: ({ value }: ICellRendererParams<Row, string | null>) =>
+      value ? (
+        <span
+          className={clsx(
+            "px-2 py-0.5 rounded text-[10px] font-medium",
+            SOURCE_COLORS[value] ?? "bg-slate-100 text-slate-600",
+          )}
+        >
+          {value}
+        </span>
+      ) : (
+        "—"
+      ),
+  },
+  { field: "parent_file_id", headerName: "parent_file_id", width: 130, cellClass: "text-slate-400 text-xs" },
+  { field: "extracted_file_id", headerName: "extracted_file_id", width: 140, cellClass: "text-slate-400 text-xs" },
+  {
+    field: "imported_at",
+    headerName: "นำเข้า",
+    width: 150,
+    cellClass: "text-slate-400 text-xs",
+    valueFormatter: (p) => fmtDate(p.value),
+  },
+];
+
 export default function ThaipostPage() {
   const { can } = useAuth();
   const [search, setSearch] = useState("");
@@ -53,6 +140,7 @@ export default function ThaipostPage() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(20);
   const [exporting, setExporting] = useState(false);
 
   const resetPage = () => setPage(1);
@@ -92,17 +180,18 @@ export default function ThaipostPage() {
     }
   };
 
-  const { data, isLoading } = useQuery<
+  const { data, isLoading, isFetching } = useQuery<
     PaginatedResponse<ThailandPostAcceptance>
   >({
-    queryKey: ["thaipost", search, sourceType, dateFrom, dateTo, page],
+    queryKey: ["thaipost", search, sourceType, dateFrom, dateTo, page, perPage],
     queryFn: () =>
       api
         .get("/thaipost", {
-          params: { search, file_source_type: sourceType, date_from: dateFrom || undefined, date_to: dateTo || undefined, page, per_page: 20 },
+          params: { search, file_source_type: sourceType, date_from: dateFrom || undefined, date_to: dateTo || undefined, page, per_page: perPage },
         })
         .then((r) => r.data),
     enabled: can("thaipost.view"),
+    placeholderData: keepPreviousData,
   });
 
   if (!can("thaipost.view")) {
@@ -180,197 +269,23 @@ export default function ThaipostPage() {
         </button>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-        <table className="w-full text-sm min-w-[1400px]">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                Barcode
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                หมายเลข TR
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                วันเวลาที่รับฝาก
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                ผู้ฝากส่ง
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                ผู้รับ
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                เบอร์ผู้รับ
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                ปลายทาง
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                รหัสปลายทาง
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                ชื่อปลายทาง
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                บริการ
-              </th>
-              <th className="text-right px-4 py-3 font-medium text-slate-600">
-                น้ำหนัก (g)
-              </th>
-              <th className="text-right px-4 py-3 font-medium text-slate-600">
-                ค่าบริการ
-              </th>
-              <th className="text-right px-4 py-3 font-medium text-slate-600">
-                COD
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                เบอร์ Wallet
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                ที่ทำการ
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                แหล่งข้อมูล
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                parent_file_id
-              </th>
-               <th className="text-left px-4 py-3 font-medium text-slate-600">
-                extracted_file_id
-              </th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600">
-                นำเข้า
-              </th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {isLoading ? (
-              [...Array(8)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(18)].map((_, j) => (
-                    <td key={j} className="px-4 py-3">
-                      <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={18}
-                  className="px-5 py-12 text-center text-slate-400"
-                >
-                  <Truck className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  ไม่พบข้อมูล
-                </td>
-              </tr>
-            ) : (
-              items.map((item) => (
-                <tr
-                  key={item.id}
-                  className="hover:bg-slate-50 transition-colors"
-                >
-                  <td className="px-4 py-3 font-mono text-xs text-blue-700 whitespace-nowrap">
-                    {item.barcode ?? "—"}
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs text-slate-600 whitespace-nowrap">
-                    {item.tr_number ?? "—"}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
-                    {fmtDate(item.deposit_datetime)}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-700">
-                    {item.sender_name ?? "—"}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-700">
-                    {item.recipient_name ?? "—"}
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs text-slate-500">
-                    {item.recipient_phone ?? "—"}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-600">
-                    {item.destination ?? "—"}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-500">
-                    {item.destination_code ?? "—"}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-600">
-                    {item.destination_name ?? "—"}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-600">
-                    {item.service_name ?? "—"}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-right text-slate-600">
-                    {fmtNum(item.weight_grams, 0)}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-right text-slate-700">
-                    {fmtNum(item.service_fee)}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-right text-slate-700">
-                    {fmtNum(item.cod_amount)}
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs text-slate-500">
-                    {item.wallet_phone ?? "—"}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-500">
-                    {item.office_name ?? item.office_code ?? "—"}
-                  </td>
-                  <td className="px-4 py-3">
-                    {item.file_source_type ? (
-                      <span
-                        className={clsx(
-                          "px-2 py-0.5 rounded text-[10px] font-medium",
-                          SOURCE_COLORS[item.file_source_type] ??
-                            "bg-slate-100 text-slate-600",
-                        )}
-                      >
-                        {item.file_source_type}
-                      </span>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-slate-400 text-xs whitespace-nowrap">
-                    {item.parent_file_id}
-                  </td>
-                  <td className="px-4 py-3 text-slate-400 text-xs whitespace-nowrap">
-                    {item.extracted_file_id}
-                  </td>
-                  <td className="px-4 py-3 text-slate-400 text-xs whitespace-nowrap">
-                    {fmtDate(item.imported_at)}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>
-              หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด{" "}
-              {data.total?.toLocaleString("th-TH")} รายการ)
-            </span>
-            <div className="flex gap-2">
-              <button
-                disabled={page === 1}
-                onClick={() => setPage((p) => p - 1)}
-                className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50"
-              >
-                ก่อนหน้า
-              </button>
-              <button
-                disabled={page === data.last_page}
-                onClick={() => setPage((p) => p + 1)}
-                className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50"
-              >
-                ถัดไป
-              </button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<ThailandPostAcceptance>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          getRowId={(p) => String(p.data.id)}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบข้อมูล</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); resetPage(); }}
+        />
       </div>
     </div>
   );
