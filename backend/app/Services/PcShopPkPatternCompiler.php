@@ -12,12 +12,14 @@ use Illuminate\Validation\ValidationException;
  * Template mode: placeholders in braces, everything else is literal text.
  *   {sku}/{qty}/{price}        -> 50299/1/1890
  *   {sku} x{qty} @{price}      -> 50299 x2 @1890
+ *   qty / price may be negative (return): 28259/-1/-3190
  * Spaces around literal text are optional when typing; a literal that is only spaces needs ≥1 space.
  * Regex is PostgreSQL ARE syntax, matched case-insensitively.
  */
 class PcShopPkPatternCompiler
 {
-    private const NUMBER = '([0-9][0-9,]*(?:\.[0-9]+)?)';
+    // Optional leading minus: negative qty/price = return / cancellation (e.g. 28259/-1/-3190).
+    private const NUMBER = '(-?[0-9][0-9,]*(?:\.[0-9]+)?)';
 
     /** Known fields => capture group. Unknown {name} fields capture one word and go to `extra`. */
     public const FIELDS = [
