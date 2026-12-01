@@ -8,6 +8,7 @@ import { Fragment, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, Database, Download, Lock } from 'lucide-react'
 import { formatDate, formatDateTime } from '@/components/pc-tracking/EdiTablePage'
 import { buildVrmWorkbook } from '@/components/pc-tracking/vrmWorkbook'
+import MultiSelectFilter from '@/components/pc-tracking/MultiSelectFilter'
 
 const PERMISSION = 'pc-vrm-sales.view'
 
@@ -21,19 +22,11 @@ export default function VrmPivotPage() {
   const { can } = useAuth()
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
-  const [site, setSite] = useState('')
+  const [siteNos, setSiteNos] = useState<string[]>([])
   const [saleType, setSaleType] = useState('')
-  const [artNo, setArtNo] = useState('')
+  const [artNos, setArtNos] = useState<string[]>([])
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [exporting, setExporting] = useState(false)
-
-  const params = {
-    date_from: dateFrom || undefined,
-    date_to: dateTo || undefined,
-    site: site || undefined,
-    sale_type: saleType || undefined,
-    art_no: artNo || undefined,
-  }
 
   const { data: options } = useQuery<VrmOptions>({
     queryKey: ['vrm-options'],
@@ -41,6 +34,19 @@ export default function VrmPivotPage() {
     enabled: can(PERMISSION),
     staleTime: 5 * 60_000,
   })
+
+  // Multi-selects go out comma-separated (site[]=… for ~450 articles would pass Apache's 8 KB URL limit).
+  // Nothing or everything selected = no filter.
+  const listParam = (picked: string[], total: number | undefined) =>
+    picked.length && picked.length !== total ? picked.join(',') : undefined
+
+  const params = {
+    date_from: dateFrom || undefined,
+    date_to: dateTo || undefined,
+    site: listParam(siteNos, options?.sites.length),
+    sale_type: saleType || undefined,
+    art_no: listParam(artNos, options?.articles.length),
+  }
 
   const { data, isLoading } = useQuery<VrmPivotResponse>({
     queryKey: ['vrm-pivot', params],
@@ -61,8 +67,14 @@ export default function VrmPivotPage() {
     setExporting(true)
     try {
       const res = await api.get<VrmExportResponse>('/pc-tracking/vrm/export', { params })
-      const art = options?.articles.find((a) => a.art_no === artNo)
-      buildVrmWorkbook(res.data, { artLabel: art?.art_desc ?? '(All)', site: site || 'ALL' })
+      // Same labels Excel uses on a pivot page filter
+      const artLabel = !params.art_no
+        ? '(All)'
+        : artNos.length === 1
+          ? options?.articles.find((a) => a.art_no === artNos[0])?.art_desc ?? artNos[0]
+          : '(Multiple Items)'
+      const siteLabel = !params.site ? 'ALL' : siteNos.length <= 3 ? siteNos.join('-') : `${siteNos.length}sites`
+      buildVrmWorkbook(res.data, { artLabel, site: siteLabel })
     } catch (err) {
       console.error(err)
     } finally {
@@ -100,18 +112,22 @@ export default function VrmPivotPage() {
           <span className="text-[#6A6D70] text-sm">—</span>
           <input type="date" value={dateTo || data?.date_to || ''} onChange={(e) => setDateTo(e.target.value)} className={inputCls} />
         </div>
-        <select value={site} onChange={(e) => setSite(e.target.value)} className={`${inputCls} max-w-[240px]`}>
-          <option value="">ทุกสาขา (ALL)</option>
-          {options?.sites.map((s) => <option key={s.site_no} value={s.site_no}>{s.site_no} — {s.site_name}</option>)}
-        </select>
+        <MultiSelectFilter
+          placeholder="ทุกสาขา (ALL)"
+          options={(options?.sites ?? []).map((s) => ({ value: s.site_no, label: `${s.site_no} — ${s.site_name}` }))}
+          value={siteNos}
+          onChange={setSiteNos}
+        />
         <select value={saleType} onChange={(e) => setSaleType(e.target.value)} className={inputCls}>
           <option value="">ทุกช่องทาง</option>
           {options?.sale_types.map((t) => <option key={t.code} value={t.code}>{t.code} — {t.description}</option>)}
         </select>
-        <select value={artNo} onChange={(e) => setArtNo(e.target.value)} className={`${inputCls} max-w-[280px]`}>
-          <option value="">ทุกสินค้า (ARTDESC: All)</option>
-          {options?.articles.map((a) => <option key={a.art_no} value={a.art_no}>{a.art_desc} ({a.vd_art_desc ?? a.art_no})</option>)}
-        </select>
+        <MultiSelectFilter
+          placeholder="ทุกสินค้า (ARTDESC: All)"
+          options={(options?.articles ?? []).map((a) => ({ value: a.art_no, label: `${a.art_desc} (${a.vd_art_desc ?? a.art_no})` }))}
+          value={artNos}
+          onChange={setArtNos}
+        />
         <button
           onClick={handleExport}
           disabled={exporting}
