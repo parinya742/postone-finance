@@ -2,10 +2,13 @@
 
 import api from '@/lib/api'
 import { PostoneExportFile, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Search, Lock, FileDown, ExternalLink } from 'lucide-react'
+import { Search, Lock, ExternalLink } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 function fmtDate(d: string | null) {
   if (!d) return '—'
@@ -17,18 +20,56 @@ function fmtNum(n: number | null) {
   return n.toLocaleString('th-TH')
 }
 
+type RP = ICellRendererParams<PostoneExportFile>
+
+function IdCell({ value }: ICellRendererParams<PostoneExportFile, number>) {
+  return <span className="px-2 py-0.5 bg-violet-50 text-violet-700 rounded font-mono font-medium">#{value}</span>
+}
+
+function RowCountCell({ value }: ICellRendererParams<PostoneExportFile, number | null>) {
+  if (value == null) return '—'
+  return <span className="font-medium">{fmtNum(value)}</span>
+}
+
+function ActionsCell({ data }: RP) {
+  if (!data?.s3_url) return null
+  return (
+    <a
+      href={data.s3_url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors inline-flex"
+    >
+      <ExternalLink className="w-4 h-4" />
+    </a>
+  )
+}
+
+const columnDefs: ColDef<PostoneExportFile>[] = [
+  { field: 'id', headerName: 'ID', width: 90, cellRenderer: IdCell },
+  { field: 'account_name', headerName: 'Account Name', width: 180, cellClass: 'text-slate-700 font-medium' },
+  { field: 'shop_id', headerName: 'Shop ID', width: 140, cellClass: 'font-mono text-slate-600' },
+  { field: 'file_name', headerName: 'File Name', pinned: 'left', width: 260, cellClass: 'text-slate-800', tooltipField: 'file_name' },
+  { field: 'row_count', headerName: 'จำนวนแถว', width: 110, type: 'rightAligned', cellClass: 'text-slate-700', cellRenderer: RowCountCell },
+  { field: 'filter_range', headerName: 'ช่วงวันที่', width: 200, cellClass: 'font-mono text-slate-600' },
+  { field: 'created_at', headerName: 'สร้างเมื่อ', width: 150, cellClass: 'text-slate-400', valueFormatter: (p) => fmtDate(p.value ?? null) },
+  { colId: 'actions', headerName: '', width: 70, pinned: 'right', sortable: false, resizable: false, cellRenderer: ActionsCell },
+]
+
 export default function ExportFilesPage() {
   const { can } = useAuth()
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [perPage, setPerPage] = useState(20)
 
-  const { data, isLoading } = useQuery<PaginatedResponse<PostoneExportFile>>({
-    queryKey: ['export-files', search, page],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<PostoneExportFile>>({
+    queryKey: ['export-files', search, page, perPage],
     queryFn: () =>
       api.get('/export-files', {
-        params: { search, page, per_page: 20 },
+        params: { search, page, per_page: perPage },
       }).then((r) => r.data),
     enabled: can('shipments.view'),
+    placeholderData: keepPreviousData,
   })
 
   if (!can('shipments.view')) {
@@ -63,83 +104,23 @@ export default function ExportFilesPage() {
         </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-        <table className="w-full text-sm min-w-[900px]">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">ID</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">Account Name</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">Shop ID</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">File Name</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">จำนวนแถว</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">ช่วงวันที่</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">สร้างเมื่อ</th>
-              <th className="px-5 py-3" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {isLoading ? (
-              [...Array(6)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(8)].map((_, j) => (
-                    <td key={j} className="px-5 py-4"><div className="h-4 bg-slate-100 rounded animate-pulse" /></td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={8} className="px-5 py-12 text-center text-slate-400">
-                  <FileDown className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  ไม่พบข้อมูล
-                </td>
-              </tr>
-            ) : (
-              items.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                  <td className="px-5 py-4">
-                    <span className="px-2 py-0.5 bg-violet-50 text-violet-700 rounded text-xs font-mono font-medium">#{item.id}</span>
-                  </td>
-                  <td className="px-5 py-4 text-slate-700 text-sm font-medium">{item.account_name ?? '—'}</td>
-                  <td className="px-5 py-4 font-mono text-xs text-slate-600">{item.shop_id ?? '—'}</td>
-                  <td className="px-5 py-4">
-                    <p className="text-slate-800 text-xs truncate max-w-[240px]">{item.file_name ?? '—'}</p>
-                  </td>
-                  <td className="px-5 py-4 text-slate-700 text-sm">
-                    {item.row_count != null ? (
-                      <span className="font-medium">{fmtNum(item.row_count)}</span>
-                    ) : '—'}
-                  </td>
-                  <td className="px-5 py-4 text-slate-600 text-xs font-mono">{item.filter_range ?? '—'}</td>
-                  <td className="px-5 py-4 text-slate-400 text-xs">{fmtDate(item.created_at)}</td>
-                  <td className="px-5 py-4">
-                    {item.s3_url && (
-                      <a
-                        href={item.s3_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors inline-flex"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                      </a>
-                    )}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<PostoneExportFile>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          getRowId={(p) => String(p.data.id)}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบข้อมูล</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
     </div>
   )

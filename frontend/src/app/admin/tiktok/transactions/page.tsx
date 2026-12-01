@@ -2,11 +2,14 @@
 
 import api from '@/lib/api'
 import { TikTokTransaction, TikTokShop, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Search, Lock, Receipt, ExternalLink, Download } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import * as XLSX from 'xlsx'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 function fmtDateTime(d: string | null) {
   if (!d) return '—'
@@ -19,37 +22,6 @@ function fmtAmt(n: number | null) {
   return n < 0 ? `-${formatted}` : formatted
 }
 
-function AmountCell({ value }: { value: number | null }) {
-  if (value == null) return <span className="text-slate-300">—</span>
-  const isNeg = value < 0
-  return (
-    <span className={isNeg ? 'text-red-600 font-medium' : 'text-slate-700'}>
-      {fmtAmt(value)}
-    </span>
-  )
-}
-
-function TextCell({ value, mono = false }: { value: string | null; mono?: boolean }) {
-  if (!value) return <span className="text-slate-300">—</span>
-  return <span className={mono ? 'font-mono' : ''}>{value}</span>
-}
-
-function TH({ children, right, center }: { children: React.ReactNode; right?: boolean; center?: boolean }) {
-  return (
-    <th className={`px-3 py-2.5 font-medium text-slate-600 whitespace-nowrap text-xs ${right ? 'text-right' : center ? 'text-center' : 'text-left'}`}>
-      {children}
-    </th>
-  )
-}
-
-function TD({ children, right, center }: { children: React.ReactNode; right?: boolean; center?: boolean }) {
-  return (
-    <td className={`px-3 py-2 text-xs text-slate-700 ${right ? 'text-right' : center ? 'text-center' : ''}`}>
-      {children}
-    </td>
-  )
-}
-
 const PAYMENT_STATUS_COLORS: Record<string, string> = {
   SUCCESS:    'bg-green-100 text-green-700',
   FAILED:     'bg-red-100 text-red-700',
@@ -57,10 +29,138 @@ const PAYMENT_STATUS_COLORS: Record<string, string> = {
   CANCELLED:  'bg-slate-100 text-slate-600',
 }
 
+function PaymentStatusBadge({ value }: ICellRendererParams<TikTokTransaction, TikTokTransaction['payment_status']>) {
+  if (!value) return <span className="text-slate-300">—</span>
+  return (
+    <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${PAYMENT_STATUS_COLORS[value] ?? 'bg-slate-100 text-slate-600'}`}>
+      {value}
+    </span>
+  )
+}
+
+type Col = ColDef<TikTokTransaction>
+type Field = Col['field']
+
+/** Money column: right-aligned, red when negative, muted "—" when null. */
+const amt = (field: Field, headerName: string, width = 170): Col => ({
+  field,
+  headerName,
+  width,
+  type: 'rightAligned',
+  valueFormatter: (p) => fmtAmt(p.value as number | null),
+  cellClass: (p) => (p.value == null ? 'text-slate-300' : p.value < 0 ? 'text-red-600 font-medium' : 'text-slate-700'),
+})
+
+/** Text column: muted "—" when empty, optional monospace. */
+const txt = (field: Field, headerName: string, width = 150, opts: { mono?: boolean; center?: boolean } = {}): Col => ({
+  field,
+  headerName,
+  width,
+  cellClass: (p) =>
+    [!p.value ? 'text-slate-300' : opts.mono ? 'font-mono' : '', opts.center ? 'text-center' : ''].filter(Boolean).join(' '),
+})
+
+/** Date-time column formatted as th-TH short date + time. */
+const dt = (field: Field, headerName: string): Col => ({
+  field,
+  headerName,
+  width: 150,
+  valueFormatter: (p) => fmtDateTime((p.value as string | null) ?? null),
+})
+
+const columnDefs: Col[] = [
+  { field: 'shop_name', headerName: 'ร้านค้า', pinned: 'left', width: 160, cellClass: 'font-medium text-slate-800' },
+  { field: 'order_id', headerName: 'หมายเลขคำสั่งซื้อ/การปรับ', pinned: 'left', width: 180, cellClass: 'font-mono text-blue-700' },
+  { field: 'transaction_type', headerName: 'ประเภทธุรกรรม', width: 160, tooltipField: 'transaction_type' },
+  dt('order_create_time', 'เวลาที่สร้างคำสั่งซื้อ'),
+  dt('order_paid_time', 'เวลาที่ชำระคำสั่งซื้อ'),
+  txt('currency', 'สกุลเงิน', 100, { center: true }),
+  amt('total_payment_amount', 'จำนวนเงินที่ชำระทั้งหมด'),
+  amt('revenue_amount', 'รายได้รวม'),
+  amt('product_amount_after_seller_discount', 'ยอดรวมค่าสินค้าหลังหักส่วนลดจากผู้ขาย'),
+  amt('product_amount_before_discount', 'ยอดรวมค่าสินค้าก่อนหักส่วนลด'),
+  amt('seller_discount', 'ส่วนลดจากร้านค้า'),
+  amt('refund_after_seller_discount', 'ยอดรวมเงินคืนหลังหักส่วนลดจากร้านค้า'),
+  amt('refund_before_seller_discount', 'ยอดรวมเงินคืนก่อนหักส่วนลดจากร้านค้า'),
+  amt('refund_seller_discount', 'เงินคืนจากส่วนลดร้านค้า'),
+  amt('total_fee', 'ค่าธรรมเนียมทั้งหมด'),
+  amt('order_fee', 'ค่าธรรมเนียมคำสั่งซื้อ'),
+  amt('tiktok_commission', 'ค่าคอมมิชชั่น TikTok Shop'),
+  amt('credit_card_installment', 'การผ่อนชำระด้วยบัตรเครดิต'),
+  amt('seller_shipping_cost', 'ยอดรวมค่าจัดส่งที่ร้านค้าจ่ายจริง'),
+  amt('actual_shipping_fee', 'ค่าธรรมเนียมการจัดส่งจริง'),
+  amt('platform_shipping_discount', 'ส่วนลดค่าจัดส่งจากแพลตฟอร์ม'),
+  amt('customer_shipping_fee', 'ค่าธรรมเนียมการจัดส่งของลูกค้า'),
+  amt('return_shipping_fee', 'ค่าจัดส่งสินค้าคืนตามจริง'),
+  amt('shipping_refund', 'เงินคืนสำหรับค่าจัดส่ง'),
+  amt('shipping_subsidy', 'เงินสนับสนุนการจัดส่ง'),
+  amt('exchange_shipping_fee', 'ค่าจัดส่งสินค้าที่แลกเปลี่ยน'),
+  amt('replacement_shipping_fee', 'ค่าจัดส่งสินค้าทดแทน'),
+  amt('affiliate_commission', 'ค่าคอมมิชชั่นแอฟฟิลิเอต'),
+  amt('non_affiliate_commission_before_pit', 'ค่าคอมมิชชั่นไม่ใช่แอฟฟิลิเอต (ก่อน PIT)'),
+  amt('affiliate_commission_pit', 'PIT จากคอมมิชชั่นแอฟฟิลิเอต'),
+  amt('affiliate_partner_commission', 'ค่าคอมมิชชั่นพาร์ทเนอร์แอฟฟิลิเอต'),
+  amt('affiliate_shop_ads_commission', 'ค่าคอมมิชชั่นโฆษณาร้านค้าแอฟฟิลิเอต'),
+  amt('affiliate_shop_ads_commission_before_pit', 'ค่าคอมมิชชั่นโฆษณาแอฟฟิลิเอต (ก่อน PIT)'),
+  amt('affiliate_shop_ads_commission_pit', 'PIT จากค่าคอมมิชชั่นโฆษณาแอฟฟิลิเอต'),
+  amt('affiliate_commission_deposit', 'เงินมัดจำค่าคอมมิชชั่นแอฟฟิลิเอต'),
+  amt('affiliate_commission_refund', 'การคืนเงินค่าคอมมิชชั่นแอฟฟิลิเอต'),
+  amt('affiliate_partner_shop_ads_commission', 'ค่าคอมมิชชั่นโฆษณาร้านค้าพาร์ทเนอร์'),
+  amt('sfp_service_fee', 'ค่าธรรมเนียม SFP'),
+  amt('bonus_refund_service_fee', 'ค่าธรรมเนียมคืนเงินโบนัส'),
+  amt('live_coupon_service_fee', 'ค่าบริการคูปองไลฟ์คุ้ม'),
+  amt('xtra_coupon_service_fee', 'ค่าบริการคูปอง Xtra'),
+  amt('eams_program_fee', 'ค่าบริการ EAMS'),
+  amt('flash_sale_service_fee', 'ค่าบริการแฟลชเซล'),
+  amt('paylater_fee', 'ค่าธรรมเนียม PayLater'),
+  amt('shop_growth_support_fee', 'ค่าธรรมเนียมสนับสนุนการเติบโต'),
+  amt('infrastructure_fee', 'ค่าธรรมเนียมโครงสร้างพื้นฐาน'),
+  amt('campaign_resource_fee', 'ค่าทรัพยากรแคมเปญ'),
+  amt('preorder_fee', 'ค่าธรรมเนียมพรีออเดอร์'),
+  amt('gmv_max_coupon', 'คูปอง GMV Max'),
+  amt('gmv_max_coupon_sales_tax', 'ภาษีการขายคูปอง GMV Max'),
+  amt('gmv_max_ads_fee', 'ค่าโฆษณา GMV Max'),
+  amt('adjustment_amount', 'จำนวนการปรับยอด'),
+  txt('related_order_id', 'หมายเลขคำสั่งซื้อที่เกี่ยวข้อง', 170, { mono: true }),
+  amt('customer_payment', 'การชำระเงินของลูกค้า'),
+  amt('customer_refund', 'การคืนเงินจากลูกค้า'),
+  amt('seller_joint_coupon', 'คูปองส่วนลดร่วมของผู้ขาย'),
+  amt('seller_joint_coupon_refund', 'การคืนเงินคูปองส่วนลดร่วมผู้ขาย'),
+  amt('platform_discount', 'ส่วนลดจากแพลตฟอร์ม'),
+  amt('platform_discount_refund', 'การคืนเงินส่วนลดจากแพลตฟอร์ม'),
+  amt('platform_joint_coupon', 'คูปองส่วนลดร่วมของแพลตฟอร์ม'),
+  amt('platform_joint_coupon_refund', 'การคืนเงินคูปองส่วนลดร่วมแพลตฟอร์ม'),
+  amt('seller_shipping_discount', 'ส่วนลดค่าจัดส่งจากร้านค้า'),
+  amt('estimated_parcel_weight', 'น้ำหนักพัสดุโดยประมาณ'),
+  amt('charged_weight', 'น้ำหนักที่เรียกเก็บเงิน'),
+  { field: 'product_details', headerName: 'รายละเอียดสินค้าที่ขายได้', width: 220, tooltipField: 'product_details', cellClass: 'text-slate-500' },
+  txt('customer_bank', 'ธนาคารของลูกค้า', 150),
+  { field: 'statement_id', headerName: 'หมายเลขใบแจ้งยอด', width: 170, cellClass: 'font-mono text-slate-600' },
+  { field: 'payment_id', headerName: 'หมายเลขการชำระเงิน', width: 170, cellClass: 'font-mono text-slate-600' },
+  { field: 'payment_status', headerName: 'สถานะการชำระเงิน', width: 140, cellClass: 'text-center', cellRenderer: PaymentStatusBadge },
+  dt('payment_time', 'เวลาที่ชำระเงิน'),
+  dt('statement_time', 'เวลาของใบแจ้งยอด'),
+  amt('net_sales_amount', 'ยอดขายสุทธิ'),
+  amt('fee_amount', 'ค่าธรรมเนียมรวมใบแจ้งยอด'),
+  {
+    field: 'settlement_amount',
+    headerName: 'ยอดเงินสุทธิ (Settlement)',
+    width: 170,
+    type: 'rightAligned',
+    valueFormatter: (p) => fmtAmt(p.value ?? null),
+    cellClass: 'font-semibold text-green-700',
+  },
+  amt('shipping_cost_amount', 'ค่าจัดส่งรวมใบแจ้งยอด'),
+]
+
+/** Long Thai headers wrap instead of being truncated. */
+const defaultColDef: Col = { wrapHeaderText: true, autoHeaderHeight: true }
+
 export default function TikTokTransactionsPage() {
   const { can } = useAuth()
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [perPage, setPerPage] = useState(50)
   const [shopName, setShopName] = useState('')
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
@@ -205,14 +305,14 @@ export default function TikTokTransactionsPage() {
     enabled: can('tiktok-transactions.view'),
   })
 
-  const { data, isLoading } = useQuery<PaginatedResponse<TikTokTransaction>>({
-    queryKey: ['tiktok-transactions', search, page, shopName, startDate, endDate, txType, paymentStatus],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<TikTokTransaction>>({
+    queryKey: ['tiktok-transactions', search, page, perPage, shopName, startDate, endDate, txType, paymentStatus],
     queryFn: () =>
       api.get('/tiktok/transactions', {
         params: {
           search: search || undefined,
           page,
-          per_page: 50,
+          per_page: perPage,
           shop_name: shopName || undefined,
           start_date: startDate || undefined,
           end_date: endDate || undefined,
@@ -221,6 +321,7 @@ export default function TikTokTransactionsPage() {
         },
       }).then((r) => r.data),
     enabled: can('tiktok-transactions.view'),
+    placeholderData: keepPreviousData,
   })
 
   if (!can('tiktok-transactions.view')) {
@@ -232,7 +333,6 @@ export default function TikTokTransactionsPage() {
     )
   }
 
-  const items = data?.data ?? []
   const shops = shopsData?.data ?? []
 
   const resetFilters = () => {
@@ -246,8 +346,6 @@ export default function TikTokTransactionsPage() {
   }
 
   const hasFilter = !!(search || shopName || startDate || endDate || txType || paymentStatus)
-
-  const COLS = 76 // A-BW (75) + ร้านค้า
 
   return (
     <div className="space-y-6">
@@ -340,208 +438,23 @@ export default function TikTokTransactionsPage() {
         )}
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs" style={{ minWidth: '6000px' }}>
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <TH>ร้านค้า</TH>
-                {/* A */}<TH>หมายเลขคำสั่งซื้อ/การปรับ</TH>
-                {/* B */}<TH>ประเภทธุรกรรม</TH>
-                {/* C */}<TH>เวลาที่สร้างคำสั่งซื้อ</TH>
-                {/* D */}<TH>เวลาที่ชำระคำสั่งซื้อ</TH>
-                {/* E */}<TH center>สกุลเงิน</TH>
-                {/* F */}<TH right>จำนวนเงินที่ชำระทั้งหมด</TH>
-                {/* G */}<TH right>รายได้รวม</TH>
-                {/* H */}<TH right>ยอดรวมค่าสินค้าหลังหักส่วนลดจากผู้ขาย</TH>
-                {/* I */}<TH right>ยอดรวมค่าสินค้าก่อนหักส่วนลด</TH>
-                {/* J */}<TH right>ส่วนลดจากร้านค้า</TH>
-                {/* K */}<TH right>ยอดรวมเงินคืนหลังหักส่วนลดจากร้านค้า</TH>
-                {/* L */}<TH right>ยอดรวมเงินคืนก่อนหักส่วนลดจากร้านค้า</TH>
-                {/* M */}<TH right>เงินคืนจากส่วนลดร้านค้า</TH>
-                {/* N */}<TH right>ค่าธรรมเนียมทั้งหมด</TH>
-                {/* O */}<TH right>ค่าธรรมเนียมคำสั่งซื้อ</TH>
-                {/* P */}<TH right>ค่าคอมมิชชั่น TikTok Shop</TH>
-                {/* Q */}<TH right>การผ่อนชำระด้วยบัตรเครดิต</TH>
-                {/* R */}<TH right>ยอดรวมค่าจัดส่งที่ร้านค้าจ่ายจริง</TH>
-                {/* S */}<TH right>ค่าธรรมเนียมการจัดส่งจริง</TH>
-                {/* T */}<TH right>ส่วนลดค่าจัดส่งจากแพลตฟอร์ม</TH>
-                {/* U */}<TH right>ค่าธรรมเนียมการจัดส่งของลูกค้า</TH>
-                {/* V */}<TH right>ค่าจัดส่งสินค้าคืนตามจริง</TH>
-                {/* W */}<TH right>เงินคืนสำหรับค่าจัดส่ง</TH>
-                {/* X */}<TH right>เงินสนับสนุนการจัดส่ง</TH>
-                {/* Y */}<TH right>ค่าจัดส่งสินค้าที่แลกเปลี่ยน</TH>
-                {/* Z */}<TH right>ค่าจัดส่งสินค้าทดแทน</TH>
-                {/* AA */}<TH right>ค่าคอมมิชชั่นแอฟฟิลิเอต</TH>
-                {/* AB */}<TH right>ค่าคอมมิชชั่นไม่ใช่แอฟฟิลิเอต (ก่อน PIT)</TH>
-                {/* AC */}<TH right>PIT จากคอมมิชชั่นแอฟฟิลิเอต</TH>
-                {/* AD */}<TH right>ค่าคอมมิชชั่นพาร์ทเนอร์แอฟฟิลิเอต</TH>
-                {/* AE */}<TH right>ค่าคอมมิชชั่นโฆษณาร้านค้าแอฟฟิลิเอต</TH>
-                {/* AF */}<TH right>ค่าคอมมิชชั่นโฆษณาแอฟฟิลิเอต (ก่อน PIT)</TH>
-                {/* AG */}<TH right>PIT จากค่าคอมมิชชั่นโฆษณาแอฟฟิลิเอต</TH>
-                {/* AH */}<TH right>เงินมัดจำค่าคอมมิชชั่นแอฟฟิลิเอต</TH>
-                {/* AI */}<TH right>การคืนเงินค่าคอมมิชชั่นแอฟฟิลิเอต</TH>
-                {/* AJ */}<TH right>ค่าคอมมิชชั่นโฆษณาร้านค้าพาร์ทเนอร์</TH>
-                {/* AK */}<TH right>ค่าธรรมเนียม SFP</TH>
-                {/* AL */}<TH right>ค่าธรรมเนียมคืนเงินโบนัส</TH>
-                {/* AM */}<TH right>ค่าบริการคูปองไลฟ์คุ้ม</TH>
-                {/* AN */}<TH right>ค่าบริการคูปอง Xtra</TH>
-                {/* AO */}<TH right>ค่าบริการ EAMS</TH>
-                {/* AP */}<TH right>ค่าบริการแฟลชเซล</TH>
-                {/* AQ */}<TH right>ค่าธรรมเนียม PayLater</TH>
-                {/* AR */}<TH right>ค่าธรรมเนียมสนับสนุนการเติบโต</TH>
-                {/* AS */}<TH right>ค่าธรรมเนียมโครงสร้างพื้นฐาน</TH>
-                {/* AT */}<TH right>ค่าทรัพยากรแคมเปญ</TH>
-                {/* AU */}<TH right>ค่าธรรมเนียมพรีออเดอร์</TH>
-                {/* AV */}<TH right>คูปอง GMV Max</TH>
-                {/* AW */}<TH right>ภาษีการขายคูปอง GMV Max</TH>
-                {/* AX */}<TH right>ค่าโฆษณา GMV Max</TH>
-                {/* AZ */}<TH right>จำนวนการปรับยอด</TH>
-                {/* BA */}<TH>หมายเลขคำสั่งซื้อที่เกี่ยวข้อง</TH>
-                {/* BB */}<TH right>การชำระเงินของลูกค้า</TH>
-                {/* BC */}<TH right>การคืนเงินจากลูกค้า</TH>
-                {/* BD */}<TH right>คูปองส่วนลดร่วมของผู้ขาย</TH>
-                {/* BE */}<TH right>การคืนเงินคูปองส่วนลดร่วมผู้ขาย</TH>
-                {/* BF */}<TH right>ส่วนลดจากแพลตฟอร์ม</TH>
-                {/* BG */}<TH right>การคืนเงินส่วนลดจากแพลตฟอร์ม</TH>
-                {/* BH */}<TH right>คูปองส่วนลดร่วมของแพลตฟอร์ม</TH>
-                {/* BI */}<TH right>การคืนเงินคูปองส่วนลดร่วมแพลตฟอร์ม</TH>
-                {/* BJ */}<TH right>ส่วนลดค่าจัดส่งจากร้านค้า</TH>
-                {/* BK */}<TH right>น้ำหนักพัสดุโดยประมาณ</TH>
-                {/* BL */}<TH right>น้ำหนักที่เรียกเก็บเงิน</TH>
-                {/* BM */}<TH>รายละเอียดสินค้าที่ขายได้</TH>
-                {/* BN */}<TH>ธนาคารของลูกค้า</TH>
-                {/* BO */}<TH>หมายเลขใบแจ้งยอด</TH>
-                {/* BP */}<TH>หมายเลขการชำระเงิน</TH>
-                {/* BQ */}<TH center>สถานะการชำระเงิน</TH>
-                {/* BR */}<TH>เวลาที่ชำระเงิน</TH>
-                {/* BS */}<TH>เวลาของใบแจ้งยอด</TH>
-                {/* BT */}<TH right>ยอดขายสุทธิ</TH>
-                {/* BU */}<TH right>ค่าธรรมเนียมรวมใบแจ้งยอด</TH>
-                {/* BV */}<TH right>ยอดเงินสุทธิ (Settlement)</TH>
-                {/* BW */}<TH right>ค่าจัดส่งรวมใบแจ้งยอด</TH>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {isLoading ? (
-                [...Array(8)].map((_, i) => (
-                  <tr key={i}>
-                    {[...Array(COLS)].map((_, j) => (
-                      <td key={j} className="px-3 py-2">
-                        <div className="h-3 bg-slate-100 rounded animate-pulse" />
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={COLS} className="px-5 py-12 text-center text-slate-400">
-                    <Receipt className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    ไม่พบรายการธุรกรรม
-                  </td>
-                </tr>
-              ) : (
-                items.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                    <TD><span className="font-medium text-slate-800 whitespace-nowrap">{item.shop_name}</span></TD>
-                    <TD><span className="font-mono text-blue-700">{item.order_id ?? '—'}</span></TD>
-                    <TD><span className="max-w-[160px] truncate block" title={item.transaction_type ?? ''}>{item.transaction_type ?? '—'}</span></TD>
-                    <TD><span className="whitespace-nowrap">{fmtDateTime(item.order_create_time)}</span></TD>
-                    <TD><span className="whitespace-nowrap">{fmtDateTime(item.order_paid_time)}</span></TD>
-                    <TD center><TextCell value={item.currency} /></TD>
-                    <TD right><AmountCell value={item.total_payment_amount} /></TD>
-                    <TD right><AmountCell value={item.revenue_amount} /></TD>
-                    <TD right><AmountCell value={item.product_amount_after_seller_discount} /></TD>
-                    <TD right><AmountCell value={item.product_amount_before_discount} /></TD>
-                    <TD right><AmountCell value={item.seller_discount} /></TD>
-                    <TD right><AmountCell value={item.refund_after_seller_discount} /></TD>
-                    <TD right><AmountCell value={item.refund_before_seller_discount} /></TD>
-                    <TD right><AmountCell value={item.refund_seller_discount} /></TD>
-                    <TD right><AmountCell value={item.total_fee} /></TD>
-                    <TD right><AmountCell value={item.order_fee} /></TD>
-                    <TD right><AmountCell value={item.tiktok_commission} /></TD>
-                    <TD right><AmountCell value={item.credit_card_installment} /></TD>
-                    <TD right><AmountCell value={item.seller_shipping_cost} /></TD>
-                    <TD right><AmountCell value={item.actual_shipping_fee} /></TD>
-                    <TD right><AmountCell value={item.platform_shipping_discount} /></TD>
-                    <TD right><AmountCell value={item.customer_shipping_fee} /></TD>
-                    <TD right><AmountCell value={item.return_shipping_fee} /></TD>
-                    <TD right><AmountCell value={item.shipping_refund} /></TD>
-                    <TD right><AmountCell value={item.shipping_subsidy} /></TD>
-                    <TD right><AmountCell value={item.exchange_shipping_fee} /></TD>
-                    <TD right><AmountCell value={item.replacement_shipping_fee} /></TD>
-                    <TD right><AmountCell value={item.affiliate_commission} /></TD>
-                    <TD right><AmountCell value={item.non_affiliate_commission_before_pit} /></TD>
-                    <TD right><AmountCell value={item.affiliate_commission_pit} /></TD>
-                    <TD right><AmountCell value={item.affiliate_partner_commission} /></TD>
-                    <TD right><AmountCell value={item.affiliate_shop_ads_commission} /></TD>
-                    <TD right><AmountCell value={item.affiliate_shop_ads_commission_before_pit} /></TD>
-                    <TD right><AmountCell value={item.affiliate_shop_ads_commission_pit} /></TD>
-                    <TD right><AmountCell value={item.affiliate_commission_deposit} /></TD>
-                    <TD right><AmountCell value={item.affiliate_commission_refund} /></TD>
-                    <TD right><AmountCell value={item.affiliate_partner_shop_ads_commission} /></TD>
-                    <TD right><AmountCell value={item.sfp_service_fee} /></TD>
-                    <TD right><AmountCell value={item.bonus_refund_service_fee} /></TD>
-                    <TD right><AmountCell value={item.live_coupon_service_fee} /></TD>
-                    <TD right><AmountCell value={item.xtra_coupon_service_fee} /></TD>
-                    <TD right><AmountCell value={item.eams_program_fee} /></TD>
-                    <TD right><AmountCell value={item.flash_sale_service_fee} /></TD>
-                    <TD right><AmountCell value={item.paylater_fee} /></TD>
-                    <TD right><AmountCell value={item.shop_growth_support_fee} /></TD>
-                    <TD right><AmountCell value={item.infrastructure_fee} /></TD>
-                    <TD right><AmountCell value={item.campaign_resource_fee} /></TD>
-                    <TD right><AmountCell value={item.preorder_fee} /></TD>
-                    <TD right><AmountCell value={item.gmv_max_coupon} /></TD>
-                    <TD right><AmountCell value={item.gmv_max_coupon_sales_tax} /></TD>
-                    <TD right><AmountCell value={item.gmv_max_ads_fee} /></TD>
-                    <TD right><AmountCell value={item.adjustment_amount} /></TD>
-                    <TD><TextCell value={item.related_order_id} mono /></TD>
-                    <TD right><AmountCell value={item.customer_payment} /></TD>
-                    <TD right><AmountCell value={item.customer_refund} /></TD>
-                    <TD right><AmountCell value={item.seller_joint_coupon} /></TD>
-                    <TD right><AmountCell value={item.seller_joint_coupon_refund} /></TD>
-                    <TD right><AmountCell value={item.platform_discount} /></TD>
-                    <TD right><AmountCell value={item.platform_discount_refund} /></TD>
-                    <TD right><AmountCell value={item.platform_joint_coupon} /></TD>
-                    <TD right><AmountCell value={item.platform_joint_coupon_refund} /></TD>
-                    <TD right><AmountCell value={item.seller_shipping_discount} /></TD>
-                    <TD right><AmountCell value={item.estimated_parcel_weight} /></TD>
-                    <TD right><AmountCell value={item.charged_weight} /></TD>
-                    <TD><span className="max-w-[200px] truncate block text-slate-500" title={item.product_details ?? ''}>{item.product_details ?? '—'}</span></TD>
-                    <TD><TextCell value={item.customer_bank} /></TD>
-                    <TD><span className="font-mono text-slate-600">{item.statement_id ?? '—'}</span></TD>
-                    <TD><span className="font-mono text-slate-600">{item.payment_id ?? '—'}</span></TD>
-                    <TD center>
-                      {item.payment_status ? (
-                        <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${PAYMENT_STATUS_COLORS[item.payment_status] ?? 'bg-slate-100 text-slate-600'}`}>
-                          {item.payment_status}
-                        </span>
-                      ) : <span className="text-slate-300">—</span>}
-                    </TD>
-                    <TD><span className="whitespace-nowrap">{fmtDateTime(item.payment_time)}</span></TD>
-                    <TD><span className="whitespace-nowrap">{fmtDateTime(item.statement_time)}</span></TD>
-                    <TD right><AmountCell value={item.net_sales_amount} /></TD>
-                    <TD right><AmountCell value={item.fee_amount} /></TD>
-                    <TD right>
-                      <span className="font-semibold text-green-700">{fmtAmt(item.settlement_amount)}</span>
-                    </TD>
-                    <TD right><AmountCell value={item.shipping_cost_amount} /></TD>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total?.toLocaleString('th-TH')} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<TikTokTransaction>
+          rowData={data?.data ?? []}
+          columnDefs={columnDefs}
+          defaultColDef={defaultColDef}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบรายการธุรกรรม</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
 
       <p className="text-xs text-slate-400 flex items-center gap-1">

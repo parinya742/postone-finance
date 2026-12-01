@@ -2,12 +2,14 @@
 
 import api from '@/lib/api'
 import { ShipmentAcceptanceJoin, ShipmentAcceptanceResponse, PostoneAccountType, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Search, Lock, FileSpreadsheet, AlertTriangle, CheckCircle, GitMerge, Info, Download } from 'lucide-react'
+import { Search, Lock, AlertTriangle, CheckCircle, GitMerge, Info, Download } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
-import clsx from 'clsx'
 import * as XLSX from 'xlsx'
+import type { ColDef, ColGroupDef, RowClassParams, RowStyle } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 function parseBuddhistDateStr(d: string): Date | null {
   const m = d.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
@@ -73,15 +75,108 @@ function calculateEmsKg(val: number | null) {
   return Math.ceil(kg)
 }
 
-function GH({ label, span, color }: { label: string; span: number; color: string }) {
-  return (
-    <th
-      colSpan={span}
-      className={clsx('px-3 py-1.5 text-center text-[10px] font-semibold tracking-widest uppercase border-x', color)}
-    >
-      {label}
-    </th>
-  )
+type Col = ColDef<ShipmentAcceptanceJoin>
+
+const hasPostone = (item: ShipmentAcceptanceJoin) => item.label_id !== null || item.tracking_no !== null
+const fmtText = (v: unknown) => (v == null ? '—' : String(v))
+
+/** Text column: "—" when null, Tailwind classes for colour/font. */
+const txt = (field: Col['field'], headerName: string, width: number, cellClass: string, tooltip = false): Col => ({
+  field,
+  headerName,
+  width,
+  valueFormatter: (p) => fmtText(p.value),
+  cellClass,
+  ...(tooltip ? { tooltipField: field as Col['tooltipField'] } : {}),
+})
+
+/** Coloured group header (replaces the manual first header row). */
+function group(headerName: string, bg: string, color: string, border: string, children: Col[]): ColGroupDef<ShipmentAcceptanceJoin> {
+  return {
+    headerName,
+    headerClass: '[&_.ag-header-group-cell-label]:justify-center!',
+    headerStyle: {
+      backgroundColor: bg, color, fontSize: 10, fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase',
+      borderLeft: `1px solid ${border}`, borderRight: `1px solid ${border}`,
+    },
+    children,
+  }
+}
+
+const STATUS_BG = '#EFF6FF' // blue-50
+const STATUS_BORDER = '1px solid #DBEAFE' // blue-100
+
+const columnDefs: (Col | ColGroupDef<ShipmentAcceptanceJoin>)[] = [
+  group('', '#F8FAFC', '#94A3B8', '#E2E8F0', [
+    {
+      colId: 'status', headerName: '', width: 44, sortable: false, resizable: false,
+      headerStyle: { backgroundColor: STATUS_BG, borderLeft: STATUS_BORDER, borderRight: STATUS_BORDER },
+      cellStyle: { backgroundColor: STATUS_BG, borderLeft: STATUS_BORDER, borderRight: STATUS_BORDER },
+      cellRenderer: (p: { data?: ShipmentAcceptanceJoin }) => !p.data ? null : (
+        <span className="flex justify-center items-center h-full">
+          {hasPostone(p.data)
+            ? <CheckCircle className="w-3.5 h-3.5 text-green-500" />
+            : <AlertTriangle className="w-3.5 h-3.5 text-red-400" />}
+        </span>
+      ),
+    },
+  ]),
+  // Thailand Post columns
+  group('ข้อมูลไปรษณีย์ (ไฟล์บริการ)', '#F0FDF4', '#22C55E', '#DCFCE7', [
+    txt('tr_number', 'TR Number', 140, 'font-mono text-slate-600'),
+    { field: 'deposit_datetime', headerName: 'วันฝากส่ง', width: 130, valueFormatter: (p) => fmtDate(p.value ?? null), cellClass: 'text-slate-500' },
+    txt('recipient_name', 'ชื่อผู้รับ', 160, 'text-slate-700', true),
+    txt('recipient_phone', 'เบอร์ผู้รับ', 120, 'font-mono text-slate-500'),
+    txt('destination_code', 'รหัสปลายทาง', 110, 'text-slate-500'),
+    txt('destination_name', 'ชื่อปลายทาง', 140, 'text-slate-600', true),
+    {
+      colId: 'weight', headerName: 'น้ำหนัก (g/Kg)', width: 120, type: 'rightAligned',
+      valueGetter: (p) => p.data?.weight_grams ?? null,
+      valueFormatter: (p) => {
+        const item = p.data
+        if (!item) return ''
+        if (item.dl_calculated_cost != null) return fmtNum(calculateLetterKg(item.weight_grams), 2)
+        if (item.ems_calculated_cost != null) return fmtNum(calculateEmsKg(item.weight_grams), 0)
+        return fmtKg(item.weight_grams)
+      },
+      cellClass: (p) => p.data?.dl_calculated_cost != null ? 'font-semibold text-blue-600'
+        : p.data?.ems_calculated_cost != null ? 'font-semibold text-orange-600' : 'text-slate-600',
+    },
+    txt('service_name', 'บริการ', 150, 'text-slate-600'),
+    { field: 'service_fee', headerName: 'ค่าบริการ', width: 100, type: 'rightAligned', valueFormatter: (p) => fmtNum(p.value ?? null), cellClass: 'text-slate-700' },
+    {
+      colId: 'calculated_cost', headerName: 'ค่าส่ง (คำนวณ)', width: 120, type: 'rightAligned',
+      valueGetter: (p) => p.data?.dl_calculated_cost ?? p.data?.ems_calculated_cost ?? null,
+      valueFormatter: (p) => (p.value == null ? '—' : fmtNum(p.value as number, 0)),
+      cellClass: (p) => p.data?.dl_calculated_cost != null ? 'font-semibold text-blue-600'
+        : p.data?.ems_calculated_cost != null ? 'font-semibold text-orange-600' : 'text-slate-300',
+    },
+    txt('wallet_phone', 'เบอร์ Wallet', 120, 'font-mono text-slate-500'),
+    {
+      colId: 'office', headerName: 'ที่ทำการ', width: 140,
+      valueGetter: (p) => p.data?.office_name ?? p.data?.office_code ?? null,
+      valueFormatter: (p) => fmtText(p.value),
+      cellClass: 'text-slate-500',
+    },
+  ]),
+  // Postone columns
+  group('เว็บ Postone', '#EFF6FF', '#3B82F6', '#DBEAFE', [
+    txt('label_id', 'Label ID', 140, 'font-mono text-blue-600'),
+    txt('product_details', 'Product Details', 160, 'font-mono text-slate-600', true),
+    txt('pi_number', 'PI NO', 140, 'font-mono text-slate-600'),
+    txt('so_number', 'SO NO', 140, 'font-mono text-slate-600'),
+    txt('customer_name', 'ชื่อลูกค้า', 140, 'text-slate-700', true),
+    { field: 'barcode', headerName: 'Tracking No', width: 150, valueFormatter: (p) => p.value ?? '', cellClass: 'font-mono text-slate-700' },
+    { field: 'ps_cod_amount', headerName: 'COD', width: 100, type: 'rightAligned', valueFormatter: (p) => (p.value ? `฿${p.value}` : '—'), cellClass: 'text-slate-700' },
+    txt('shipping_by', 'จัดส่งโดย', 120, 'text-slate-600'),
+    txt('latest_status', 'สถานะล่าสุด', 140, 'text-slate-500', true),
+    { field: 'due_date', headerName: 'Due Date', width: 110, valueFormatter: (p) => fmtDateOnly(p.value ?? null), cellClass: 'text-slate-400' },
+  ]),
+]
+
+/** Unmatched rows (not yet in Postone) keep their light red tint (red-50 / 40%). */
+function getRowStyle(p: RowClassParams<ShipmentAcceptanceJoin>): RowStyle | undefined {
+  return p.data && !hasPostone(p.data) ? { backgroundColor: 'rgb(254 242 242 / 0.4)' } : undefined
 }
 
 function buildExcelRows(items: ShipmentAcceptanceJoin[]) {
@@ -140,17 +235,19 @@ export default function ShipmentAcceptancePage() {
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [page, setPage] = useState(1)
+  const [perPage, setPerPage] = useState(20)
   const [exporting, setExporting] = useState(false)
 
   const resetPage = () => setPage(1)
 
-  const params = { search, match_status: matchStatus, service_type: serviceType || undefined, account_type: accountType || undefined, date_from: dateFrom || undefined, date_to: dateTo || undefined, page, per_page: 20 }
+  const params = { search, match_status: matchStatus, service_type: serviceType || undefined, account_type: accountType || undefined, date_from: dateFrom || undefined, date_to: dateTo || undefined, page, per_page: perPage }
 
-  const { data, isLoading } = useQuery<ShipmentAcceptanceResponse>({
-    queryKey: ['shipment-acceptance', search, matchStatus, serviceType, accountType, dateFrom, dateTo, page],
+  const { data, isLoading, isFetching } = useQuery<ShipmentAcceptanceResponse>({
+    queryKey: ['shipment-acceptance', search, matchStatus, serviceType, accountType, dateFrom, dateTo, page, perPage],
     queryFn: () =>
       api.get('/shipment-acceptance', { params }).then((r) => r.data),
     enabled: can('shipments.view'),
+    placeholderData: keepPreviousData,
   })
 
   const { data: accountTypes } = useQuery<PaginatedResponse<PostoneAccountType>>({
@@ -308,152 +405,23 @@ export default function ShipmentAcceptancePage() {
       </div>
 
       {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-        <table className="w-full text-sm min-w-[2000px]">
-          <thead>
-            {/* Group headers */}
-            <tr className="border-b border-slate-200">
-              <GH label="" span={1} color="bg-slate-50 text-slate-400 border-slate-200" />
-              <GH label="ข้อมูลไปรษณีย์ (ไฟล์บริการ)" span={12} color="bg-green-50 text-green-500 border-green-100" />
-              <GH label="เว็บ Postone" span={10} color="bg-blue-50 text-blue-500 border-blue-100" />
-            </tr>
-            {/* Column headers */}
-            <tr className="bg-slate-50 border-b border-slate-200">
-              {/* Status */}
-              <th className="px-2 py-3 bg-blue-50 border-x border-blue-100 text-center text-[10px] font-semibold text-blue-400 tracking-widest uppercase whitespace-nowrap"></th>
-
-              {/* Thailand Post columns */}
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">TR Number</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">วันฝากส่ง</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ชื่อผู้รับ</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">เบอร์ผู้รับ</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">รหัสปลายทาง</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ชื่อปลายทาง</th>
-              <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">น้ำหนัก (g/Kg)</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">บริการ</th>
-              <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ค่าบริการ</th>
-              <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ค่าส่ง (คำนวณ)</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">เบอร์ Wallet</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ที่ทำการ</th>
-              {/* Postone columns */}
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">Label ID</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">Product Details</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">PI NO</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">SO NO</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ชื่อลูกค้า</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">Tracking No</th>
-              <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">COD</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">จัดส่งโดย</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">สถานะล่าสุด</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">Due Date</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {isLoading ? (
-              [...Array(8)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(23)].map((_, j) => (
-                    <td key={j} className="px-4 py-3">
-                      <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={23} className="px-5 py-12 text-center text-slate-400">
-                  <FileSpreadsheet className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  ไม่พบข้อมูล
-                </td>
-              </tr>
-            ) : (
-              items.map((item) => {
-                const hasPostone = item.label_id !== null || item.tracking_no !== null
-                return (
-                  <tr
-                    key={item.barcode ?? item.tr_number}
-                    className={clsx(
-                      'hover:bg-slate-50 transition-colors',
-                      !hasPostone && 'bg-red-50/40'
-                    )}
-                  >
-                    {/* Divider */}
-                    <td className="px-2 py-3 bg-blue-50 border-x border-blue-100">
-                      {hasPostone ? (
-                        <span className="flex justify-center">
-                          <CheckCircle className="w-3.5 h-3.5 text-green-500" />
-                        </span>
-                      ) : (
-                        <span className="flex justify-center">
-                          <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
-                        </span>
-                      )}
-                    </td>   
-                    {/* Thailand Post columns */}
-                    <td className="px-4 py-3 font-mono text-xs text-slate-600 whitespace-nowrap">{item.tr_number ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">{fmtDate(item.deposit_datetime)}</td>
-                    <td className="px-4 py-3 text-xs text-slate-700">{item.recipient_name ?? '—'}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-500">{item.recipient_phone ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs text-slate-500">{item.destination_code ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs text-slate-600">{item.destination_name ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs text-right">
-                      {item.dl_calculated_cost != null ? (
-                        <span className="font-semibold text-blue-600">
-                          {fmtNum(calculateLetterKg(item.weight_grams), 2)}
-                        </span>
-                      ) : item.ems_calculated_cost != null ? (
-                        <span className="font-semibold text-orange-600">
-                          {fmtNum(calculateEmsKg(item.weight_grams), 0)}
-                        </span>
-                      ) : (
-                        <span className="text-slate-600">{fmtKg(item.weight_grams)}</span>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">{item.service_name ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs text-right text-slate-700">{fmtNum(item.service_fee)}</td>
-                    
-                    <td className="px-4 py-3 text-xs text-right">
-                      {item.dl_calculated_cost != null ? (
-                        <span className="font-semibold text-blue-600">{fmtNum(item.dl_calculated_cost, 0)}</span>
-                      ) : item.ems_calculated_cost != null ? (
-                        <span className="font-semibold text-orange-600">{fmtNum(item.ems_calculated_cost, 0)}</span>
-                      ) : (
-                        <span className="text-slate-300">—</span>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-3 font-mono text-xs text-slate-500">{item.wallet_phone ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">{item.office_name ?? item.office_code ?? '—'}</td>
-                    {/* Postone columns */}
-                    <td className="px-4 py-3 font-mono text-xs text-blue-600 whitespace-nowrap">{item.label_id ?? '—'}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-600 whitespace-nowrap">{item.product_details ?? '—'}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-600 whitespace-nowrap">{item.pi_number ?? '—'}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-600 whitespace-nowrap">{item.so_number ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs text-slate-700 max-w-[140px] truncate">{item.customer_name ?? '—'}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-700 whitespace-nowrap">{item.barcode}</td>
-                    <td className="px-4 py-3 text-xs text-right text-slate-700">{item.ps_cod_amount ? `฿${item.ps_cod_amount}` : '—'}</td>
-                    <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">{item.shipping_by ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs text-slate-500 max-w-[140px] truncate">{item.latest_status ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs text-slate-400 whitespace-nowrap">{fmtDateOnly(item.due_date)}</td>
-                  </tr>
-                )
-              })
-            )}
-          </tbody>
-        </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total?.toLocaleString('th-TH')} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<ShipmentAcceptanceJoin>
+          rowData={items}
+          columnDefs={columnDefs}
+          getRowStyle={getRowStyle}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบข้อมูล</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
     </div>
   )

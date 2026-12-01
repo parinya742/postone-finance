@@ -2,14 +2,38 @@
 
 import api from '@/lib/api'
 import { LazadaShop, MasterBank, AuditLog, PaginatedResponse } from '@/lib/types'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useState, useMemo, useCallback } from 'react'
 import {
   Plus, Pencil, Trash2, Search, Lock, Store, X,
   Eye, EyeOff, CheckCircle2, XCircle, KeyRound, ExternalLink, RefreshCw, AlertTriangle,
   ClipboardList, Landmark,
 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
+
+const NO_ROWS_TEMPLATE =
+  '<div class="text-center text-slate-400 text-sm">' +
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-8 h-8 mx-auto mb-2 opacity-40">' +
+  '<path d="M15 21v-5a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v5"/>' +
+  '<path d="M17.774 10.31a1.12 1.12 0 0 0-1.549 0 2.5 2.5 0 0 1-3.451 0 1.12 1.12 0 0 0-1.548 0 2.5 2.5 0 0 1-3.452 0 1.12 1.12 0 0 0-1.549 0 2.5 2.5 0 0 1-3.77-3.248l2.889-4.184A2 2 0 0 1 7 2h10a2 2 0 0 1 1.653.873l2.895 4.192a2.5 2.5 0 0 1-3.774 3.244"/>' +
+  '<path d="M4 10.95V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8.05"/>' +
+  '</svg>' +
+  'ไม่พบร้านค้า — กดปุ่ม &ldquo;เพิ่มร้านค้า&rdquo; เพื่อเริ่มต้น</div>'
+
+const getTokenStatus = (item: LazadaShop) => {
+  if (!item.access_token) return 'none'
+  if (!item.access_token_expires_at) return 'ok'
+  const expires = new Date(item.access_token_expires_at)
+  const now = new Date()
+  const daysLeft = Math.ceil((expires.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
+  if (daysLeft <= 0) return 'expired'
+  if (daysLeft <= 7) return 'critical'
+  if (daysLeft <= 14) return 'warning'
+  return 'ok'
+}
 
 // ---- ShopModal ----
 
@@ -315,6 +339,7 @@ export default function LazadaShopsPage() {
   const qc = useQueryClient()
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [perPage, setPerPage] = useState(50)
   const [editingItem, setEditingItem] = useState<LazadaShop | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [authUrlLoading, setAuthUrlLoading] = useState<number | null>(null)
@@ -336,11 +361,12 @@ export default function LazadaShopsPage() {
     staleTime: 1000 * 60 * 10,
   })
 
-  const { data, isLoading } = useQuery<PaginatedResponse<LazadaShop>>({
-    queryKey: ['lazada-shops', search, page],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<LazadaShop>>({
+    queryKey: ['lazada-shops', search, page, perPage],
     queryFn: () =>
-      api.get('/lazada/shops', { params: { search, page, per_page: 50, is_active: true } }).then((r) => r.data),
+      api.get('/lazada/shops', { params: { search, page, per_page: perPage, is_active: true } }).then((r) => r.data),
     enabled: can('lazada-shops.view'),
+    placeholderData: keepPreviousData,
   })
 
   const { data: auditData, isLoading: auditLoading } = useQuery<PaginatedResponse<AuditLog>>({
@@ -365,19 +391,7 @@ export default function LazadaShopsPage() {
     },
   })
 
-  const getTokenStatus = (item: LazadaShop) => {
-    if (!item.access_token) return 'none'
-    if (!item.access_token_expires_at) return 'ok'
-    const expires = new Date(item.access_token_expires_at)
-    const now = new Date()
-    const daysLeft = Math.ceil((expires.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
-    if (daysLeft <= 0) return 'expired'
-    if (daysLeft <= 7) return 'critical'
-    if (daysLeft <= 14) return 'warning'
-    return 'ok'
-  }
-
-  const handleGetAuthUrl = async (item: LazadaShop) => {
+  const handleGetAuthUrl = useCallback(async (item: LazadaShop) => {
     setAuthUrlLoading(item.id)
     try {
       const res = await api.get(`/lazada/shops/${item.id}/auth-url`)
@@ -390,7 +404,7 @@ export default function LazadaShopsPage() {
     } finally {
       setAuthUrlLoading(null)
     }
-  }
+  }, [])
 
   const handleExchangeCode = async () => {
     if (!codeModal || !codeInput.trim()) return
@@ -408,6 +422,224 @@ export default function LazadaShopsPage() {
       setCodeExchanging(false)
     }
   }
+
+  const canEdit = can('lazada-shops.edit')
+  const canDelete = can('lazada-shops.delete')
+  const refreshPending = refreshToken.isPending
+  const refreshMutate = refreshToken.mutate
+  const deleteMutate = deleteItem.mutate
+
+  const columnDefs = useMemo<ColDef<LazadaShop>[]>(
+    () => [
+      {
+        field: 'shop_name',
+        headerName: 'ชื่อร้านค้า',
+        flex: 1,
+        minWidth: 220,
+        autoHeight: true,
+        tooltipField: 'shop_name',
+        cellRenderer: ({ data: item }: ICellRendererParams<LazadaShop>) =>
+          item ? (
+            <div className="py-2 leading-normal">
+              <p className="font-semibold text-slate-800">{item.shop_name}</p>
+              <p className="text-xs text-slate-400 font-mono mt-0.5">
+                {item.app_key
+                  ? `${item.app_key.slice(0, 8)}...${item.app_key.slice(-4)}`
+                  : '—'}
+              </p>
+            </div>
+          ) : null,
+      },
+      {
+        field: 'seller_id',
+        headerName: 'Seller ID',
+        width: 140,
+        cellClass: 'font-mono text-xs text-slate-600',
+      },
+      {
+        field: 'short_code',
+        headerName: 'Short Code',
+        width: 140,
+        cellRenderer: ({ data: item }: ICellRendererParams<LazadaShop>) =>
+          item ? (
+            <span className="px-2 py-0.5 bg-orange-50 text-orange-700 rounded text-xs font-mono font-medium">
+              {item.short_code}
+            </span>
+          ) : null,
+      },
+      {
+        field: 'is_active',
+        headerName: 'สถานะ',
+        width: 130,
+        cellRenderer: ({ data: item }: ICellRendererParams<LazadaShop>) =>
+          item ? (
+            <div className="flex justify-center">
+              {item.is_active ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-green-50 text-green-700 rounded-full text-xs font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Active
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 text-slate-500 rounded-full text-xs font-medium">
+                  <XCircle className="w-3.5 h-3.5" />
+                  Inactive
+                </span>
+              )}
+            </div>
+          ) : null,
+      },
+      {
+        field: 'bank_name_th',
+        headerName: 'ธนาคาร',
+        width: 220,
+        autoHeight: true,
+        cellRenderer: ({ data: item }: ICellRendererParams<LazadaShop>) =>
+          item ? (
+            item.bank_id ? (
+              <div className="flex items-start gap-1.5 py-2 leading-normal">
+                <Landmark className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
+                <div>
+                  <p className="text-xs font-medium text-slate-700">{item.bank_name_th ?? `Bank #${item.bank_id}`}</p>
+                  {item.bank_account_number && (
+                    <p className="text-xs font-mono text-slate-500">{item.bank_account_number}</p>
+                  )}
+                  {item.bank_account_name && (
+                    <p className="text-xs text-slate-400 truncate max-w-40">{item.bank_account_name}</p>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <span className="text-xs text-slate-300">—</span>
+            )
+          ) : null,
+      },
+      {
+        field: 'access_token_expires_at',
+        headerName: 'Access Token',
+        width: 200,
+        autoHeight: true,
+        cellRenderer: ({ data: item }: ICellRendererParams<LazadaShop>) => {
+          if (!item) return null
+          const status = getTokenStatus(item)
+          const expiresAt = item.access_token_expires_at
+            ? new Date(item.access_token_expires_at)
+            : null
+          const daysLeft = expiresAt
+            ? Math.ceil((expiresAt.getTime() - Date.now()) / 86400000)
+            : null
+          const expireLabel = expiresAt
+            ? expiresAt.toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: '2-digit' })
+            : null
+
+          if (status === 'none') {
+            return (
+              <div className="flex justify-center py-2 leading-normal">
+                {canEdit ? (
+                  <button
+                    onClick={() => handleGetAuthUrl(item)}
+                    disabled={authUrlLoading === item.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white rounded-full text-xs font-medium transition-colors"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {authUrlLoading === item.id ? 'กำลังโหลด...' : 'ขอ Token'}
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-red-50 text-red-600 rounded-full text-xs font-medium">
+                    <XCircle className="w-3.5 h-3.5" />
+                    ไม่มี Token
+                  </span>
+                )}
+              </div>
+            )
+          }
+
+          const expireDateColor =
+            status === 'expired' ? 'text-red-500 font-medium' :
+            status === 'critical' ? 'text-orange-500 font-medium' :
+            status === 'warning' ? 'text-yellow-600' :
+            'text-slate-400'
+
+          return (
+            <div className="flex flex-col items-center gap-1 py-2 leading-normal">
+              {status === 'ok' && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  มี Token
+                </span>
+              )}
+              {status === 'warning' && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-yellow-50 text-yellow-700 rounded-full text-xs font-medium">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  ใกล้หมดอายุ ({daysLeft} วัน)
+                </span>
+              )}
+              {status === 'critical' && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-orange-50 text-orange-700 rounded-full text-xs font-medium">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  เหลือ {daysLeft} วัน!
+                </span>
+              )}
+              {status === 'expired' && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-red-50 text-red-600 rounded-full text-xs font-medium">
+                  <XCircle className="w-3.5 h-3.5" />
+                  หมดอายุแล้ว
+                </span>
+              )}
+              {expireLabel && (
+                <span className={`text-xs ${expireDateColor}`}>
+                  หมดอายุ {expireLabel}
+                </span>
+              )}
+              {canEdit && (status === 'warning' || status === 'critical' || status === 'expired') && (
+                <button
+                  onClick={() => refreshMutate(item.id)}
+                  disabled={refreshPending}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-600 rounded text-[11px] font-medium transition-colors"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Refresh
+                </button>
+              )}
+            </div>
+          )
+        },
+      },
+      {
+        colId: 'actions',
+        headerName: '',
+        width: 100,
+        pinned: 'right',
+        sortable: false,
+        resizable: false,
+        cellRenderer: ({ data: item }: ICellRendererParams<LazadaShop>) =>
+          item ? (
+            <div className="flex items-center justify-end gap-1 h-full">
+              {canEdit && (
+                <button
+                  onClick={() => { setEditingItem(item); setShowForm(true) }}
+                  className="p-1.5 text-slate-400 hover:text-orange-500 hover:bg-orange-50 rounded transition-colors"
+                >
+                  <Pencil className="w-4 h-4" />
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  onClick={() => {
+                    if (confirm(`ลบร้านค้า "${item.shop_name}"? ข้อมูลจะถูกซ่อน (Soft Delete) และ n8n จะหยุด Sync ร้านนี้`)) {
+                      deleteMutate(item.id)
+                    }
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          ) : null,
+      },
+    ],
+    [canEdit, canDelete, authUrlLoading, refreshPending, refreshMutate, deleteMutate, handleGetAuthUrl],
+  )
 
   if (!can('lazada-shops.view')) {
     return (
@@ -454,208 +686,23 @@ export default function LazadaShopsPage() {
         />
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">ชื่อร้านค้า</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">Seller ID</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">Short Code</th>
-              <th className="text-center px-5 py-3 font-medium text-slate-600">สถานะ</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">ธนาคาร</th>
-              <th className="text-center px-5 py-3 font-medium text-slate-600">Access Token</th>
-              <th className="px-5 py-3" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {isLoading ? (
-              [...Array(5)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(7)].map((_, j) => (
-                    <td key={j} className="px-5 py-4">
-                      <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="px-5 py-12 text-center text-slate-400">
-                  <Store className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  ไม่พบร้านค้า — กดปุ่ม &ldquo;เพิ่มร้านค้า&rdquo; เพื่อเริ่มต้น
-                </td>
-              </tr>
-            ) : (
-              items.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                  <td className="px-5 py-4">
-                    <p className="font-semibold text-slate-800">{item.shop_name}</p>
-                    <p className="text-xs text-slate-400 font-mono mt-0.5">
-                      {item.app_key
-                        ? `${item.app_key.slice(0, 8)}...${item.app_key.slice(-4)}`
-                        : '—'}
-                    </p>
-                  </td>
-                  <td className="px-5 py-4 font-mono text-xs text-slate-600">{item.seller_id}</td>
-                  <td className="px-5 py-4">
-                    <span className="px-2 py-0.5 bg-orange-50 text-orange-700 rounded text-xs font-mono font-medium">
-                      {item.short_code}
-                    </span>
-                  </td>
-                  <td className="px-5 py-4 text-center">
-                    {item.is_active ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-green-50 text-green-700 rounded-full text-xs font-medium">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Active
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 text-slate-500 rounded-full text-xs font-medium">
-                        <XCircle className="w-3.5 h-3.5" />
-                        Inactive
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-5 py-4">
-                    {item.bank_id ? (
-                      <div className="flex items-start gap-1.5">
-                        <Landmark className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
-                        <div>
-                          <p className="text-xs font-medium text-slate-700">{item.bank_name_th ?? `Bank #${item.bank_id}`}</p>
-                          {item.bank_account_number && (
-                            <p className="text-xs font-mono text-slate-500">{item.bank_account_number}</p>
-                          )}
-                          {item.bank_account_name && (
-                            <p className="text-xs text-slate-400 truncate max-w-[160px]">{item.bank_account_name}</p>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      <span className="text-xs text-slate-300">—</span>
-                    )}
-                  </td>
-                  <td className="px-5 py-4 text-center">
-                    {(() => {
-                      const status = getTokenStatus(item)
-                      const expiresAt = item.access_token_expires_at
-                        ? new Date(item.access_token_expires_at)
-                        : null
-                      const daysLeft = expiresAt
-                        ? Math.ceil((expiresAt.getTime() - Date.now()) / 86400000)
-                        : null
-                      const expireLabel = expiresAt
-                        ? expiresAt.toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: '2-digit' })
-                        : null
-
-                      if (status === 'none') {
-                        return can('lazada-shops.edit') ? (
-                          <button
-                            onClick={() => handleGetAuthUrl(item)}
-                            disabled={authUrlLoading === item.id}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white rounded-full text-xs font-medium transition-colors"
-                          >
-                            <KeyRound className="w-3.5 h-3.5" />
-                            {authUrlLoading === item.id ? 'กำลังโหลด...' : 'ขอ Token'}
-                          </button>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-red-50 text-red-600 rounded-full text-xs font-medium">
-                            <XCircle className="w-3.5 h-3.5" />
-                            ไม่มี Token
-                          </span>
-                        )
-                      }
-
-                      const expireDateColor =
-                        status === 'expired' ? 'text-red-500 font-medium' :
-                        status === 'critical' ? 'text-orange-500 font-medium' :
-                        status === 'warning' ? 'text-yellow-600' :
-                        'text-slate-400'
-
-                      return (
-                        <div className="flex flex-col items-center gap-1">
-                          {status === 'ok' && (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-medium">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              มี Token
-                            </span>
-                          )}
-                          {status === 'warning' && (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-yellow-50 text-yellow-700 rounded-full text-xs font-medium">
-                              <AlertTriangle className="w-3.5 h-3.5" />
-                              ใกล้หมดอายุ ({daysLeft} วัน)
-                            </span>
-                          )}
-                          {status === 'critical' && (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-orange-50 text-orange-700 rounded-full text-xs font-medium">
-                              <AlertTriangle className="w-3.5 h-3.5" />
-                              เหลือ {daysLeft} วัน!
-                            </span>
-                          )}
-                          {status === 'expired' && (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-red-50 text-red-600 rounded-full text-xs font-medium">
-                              <XCircle className="w-3.5 h-3.5" />
-                              หมดอายุแล้ว
-                            </span>
-                          )}
-                          {expireLabel && (
-                            <span className={`text-xs ${expireDateColor}`}>
-                              หมดอายุ {expireLabel}
-                            </span>
-                          )}
-                          {can('lazada-shops.edit') && (status === 'warning' || status === 'critical' || status === 'expired') && (
-                            <button
-                              onClick={() => refreshToken.mutate(item.id)}
-                              disabled={refreshToken.isPending}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-600 rounded text-[11px] font-medium transition-colors"
-                            >
-                              <RefreshCw className="w-3 h-3" />
-                              Refresh
-                            </button>
-                          )}
-                        </div>
-                      )
-                    })()}
-                  </td>
-                  <td className="px-5 py-4">
-                    <div className="flex items-center justify-end gap-1">
-                      {can('lazada-shops.edit') && (
-                        <button
-                          onClick={() => { setEditingItem(item); setShowForm(true) }}
-                          className="p-1.5 text-slate-400 hover:text-orange-500 hover:bg-orange-50 rounded transition-colors"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                      )}
-                      {can('lazada-shops.delete') && (
-                        <button
-                          onClick={() => {
-                            if (confirm(`ลบร้านค้า "${item.shop_name}"? ข้อมูลจะถูกซ่อน (Soft Delete) และ n8n จะหยุด Sync ร้านนี้`)) {
-                              deleteItem.mutate(item.id)
-                            }
-                          }}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<LazadaShop>
+          rowData={items}
+          columnDefs={columnDefs}
+          getRowId={(p) => String(p.data.id)}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate={NO_ROWS_TEMPLATE}
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
 
       <p className="text-xs text-slate-400 flex items-center gap-1.5">

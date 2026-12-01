@@ -2,17 +2,15 @@
 
 import api from '@/lib/api'
 import { LineSoJoin, PaginatedResponse, PostoneAccountType } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
-import { Search, Lock, FileSpreadsheet, AlertTriangle, Download, Copy, Check, ChevronsUpDown, ArrowUp, ArrowDown } from 'lucide-react'
+import { Search, Lock, AlertTriangle, Download, Copy, Check } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import clsx from 'clsx'
 import * as XLSX from 'xlsx'
-import {
-  createColumnHelper, flexRender,
-  getCoreRowModel, getSortedRowModel, useReactTable,
-  type SortingState, type ColumnDef,
-} from '@tanstack/react-table'
+import type { ColDef, ColGroupDef, IHeaderParams, RowClassParams, RowStyle } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 // ── Area combobox ─────────────────────────────────────────────────────────────
 
@@ -156,14 +154,6 @@ function calculateEmsKg(val: number | null) {
 
 // ── Small components ──────────────────────────────────────────────────────────
 
-function GH({ label, span, color }: { label: string; span: number; color: string }) {
-  return (
-    <th colSpan={span} className={clsx('px-3 py-1.5 text-center text-[10px] font-semibold tracking-widest uppercase border-x', color)}>
-      {label}
-    </th>
-  )
-}
-
 function CopyCell({ value, className }: { value: string | null | undefined; className?: string }) {
   const [copied, setCopied] = useState(false)
   if (!value) return <span className="text-slate-300">—</span>
@@ -184,12 +174,6 @@ function CopyCell({ value, className }: { value: string | null | undefined; clas
       {copied ? <Check className="w-3 h-3 text-green-500 shrink-0" /> : <Copy className="w-3 h-3 opacity-0 group-hover:opacity-40 shrink-0 transition-opacity" />}
     </button>
   )
-}
-
-function SortIcon({ sorted }: { sorted: false | 'asc' | 'desc' }) {
-  if (sorted === 'asc')  return <ArrowUp className="w-3 h-3 text-[#0070F2] shrink-0" />
-  if (sorted === 'desc') return <ArrowDown className="w-3 h-3 text-[#0070F2] shrink-0" />
-  return <ChevronsUpDown className="w-3 h-3 text-[#C0C5CC] shrink-0" />
 }
 
 // ── Excel helpers ─────────────────────────────────────────────────────────────
@@ -279,192 +263,186 @@ function buildExcelRows(items: LineSoJoin[]) {
   })
 }
 
-// ── TanStack Table setup ──────────────────────────────────────────────────────
+// ── AG Grid setup ─────────────────────────────────────────────────────────────
 
-type ColMeta = { align?: 'left' | 'right' }
-type TableMeta = { sumCols: Set<string>; toggleSum: (col: string) => void }
+type Col = ColDef<LineSoJoin>
+type SumHeaderParams = { col: string; sumCols: Set<string>; toggleSum: (col: string) => void }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function SumBtn({ col, table }: { col: string; table: any }) {
-  const { sumCols, toggleSum } = table.options.meta as TableMeta
+/** Inner header (keeps AG Grid's sort/resize) with the Σ toggle after the label. */
+function SumHeader({ displayName, col, sumCols, toggleSum }: IHeaderParams<LineSoJoin> & SumHeaderParams) {
+  const btnRef = useRef<HTMLButtonElement>(null)
+  // Native listener so the click doesn't bubble to AG Grid's header (which would sort the column).
+  useEffect(() => {
+    const el = btnRef.current
+    if (!el) return
+    const onClick = (e: MouseEvent) => { e.stopPropagation(); toggleSum(col) }
+    el.addEventListener('click', onClick)
+    return () => el.removeEventListener('click', onClick)
+  }, [col, toggleSum])
   return (
-    <button
-      onClick={(e) => { e.stopPropagation(); toggleSum(col) }}
-      title={sumCols.has(col) ? 'ซ่อนผลรวม' : 'แสดงผลรวม'}
-      className={clsx('font-bold transition-colors', sumCols.has(col) ? 'text-[#0070F2]' : 'text-[#C0C1C2] hover:text-[#6A6D70]')}
-    >
-      Σ
-    </button>
+    <span className="inline-flex items-center justify-end gap-1">
+      {displayName}
+      <button
+        ref={btnRef}
+        title={sumCols.has(col) ? 'ซ่อนผลรวม' : 'แสดงผลรวม'}
+        className={clsx('font-bold transition-colors', sumCols.has(col) ? 'text-[#0070F2]' : 'text-[#C0C1C2] hover:text-[#6A6D70]')}
+      >
+        Σ
+      </button>
+    </span>
   )
 }
 
-const ch = createColumnHelper<LineSoJoin>()
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const COLUMNS: ColumnDef<LineSoJoin, any>[] = [
-  // ── GROUP 1: ข้อมูลไปรษณีย์ (7 cols) ─────────────────────────────────────
-  ch.accessor('deposit_datetime', {
-    header: 'วันฝากส่ง', size: 110,
-    cell: i => <span className="text-xs text-[#6A6D70] whitespace-nowrap">{fmtDate(i.getValue())}</span>,
-  }),
-  ch.accessor('barcode', {
-    header: 'Barcode', size: 160,
-    cell: i => <CopyCell value={i.getValue()} className="font-mono text-[#107E3E] text-xs" />,
-  }),
-  ch.accessor('destination_code', {
-    header: 'รหัสปลายทาง', size: 100,
-    cell: i => <span className="text-xs text-[#6A6D70] whitespace-nowrap">{i.getValue() ?? '—'}</span>,
-  }),
-  ch.accessor('destination_name', {
-    header: 'ชื่อปลายทาง', size: 140,
-    cell: i => <span className="text-xs whitespace-nowrap">{i.getValue() ?? '—'}</span>,
-  }),
-  ch.accessor('weight_grams', {
-    header: ({ table }) => <span className="inline-flex items-center justify-end gap-1">น้ำหนัก(g) Before<SumBtn col="weight_grams" table={table} /></span>,
-    size: 130, meta: { align: 'right' } satisfies ColMeta,
-    cell: i => <span className="text-xs">{fmtNum(i.getValue(), 0)}</span>,
-  }),
-  ch.accessor('service_name', {
-    header: 'บริการ', size: 90,
-    cell: i => <span className="text-xs whitespace-nowrap">{i.getValue() ?? '—'}</span>,
-  }),
-  ch.accessor('service_fee', {
-    header: ({ table }) => <span className="inline-flex items-center justify-end gap-1">ค่าบริการ Before<SumBtn col="service_fee" table={table} /></span>,
-    size: 130, meta: { align: 'right' } satisfies ColMeta,
-    cell: i => <span className="text-xs">{fmtNum(i.getValue())}</span>,
-  }),
-
-  // ── GROUP 2: ISCODE (10 cols) ──────────────────────────────────────────────
-  ch.accessor('PINo', {
-    header: 'PI No', size: 130,
-    cell: i => {
-      const item = i.row.original
-      if (item.PINo) return <CopyCell value={item.PINo} className="font-mono text-[#0070F2] text-xs" />
-      return <span className="text-[#C44500] flex items-center gap-1 text-xs"><AlertTriangle className="w-3 h-3" /> ไม่พบ</span>
+/** Coloured group header (replaces the manual first header row). */
+function group(headerName: string, bg: string, color: string, border: string, children: Col[]): ColGroupDef<LineSoJoin> {
+  return {
+    headerName,
+    headerClass: '[&_.ag-header-group-cell-label]:justify-center!',
+    headerStyle: {
+      backgroundColor: bg, color, fontSize: 10, fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase',
+      borderLeft: `1px solid ${border}`, borderRight: `1px solid ${border}`,
     },
-  }),
-  ch.accessor('DINo', {
-    header: 'DI No', size: 120,
-    cell: i => <CopyCell value={i.getValue()} className="font-mono text-[#6A6D70] text-xs" />,
-  }),
-  ch.accessor('PONo', {
-    header: 'PO No', size: 100,
-    cell: i => <span className="font-mono text-xs whitespace-nowrap">{i.getValue() ?? '—'}</span>,
-  }),
-  ch.accessor('CustID', {
-    header: 'รหัสลูกค้า', size: 90,
-    cell: i => <span className="text-xs text-[#6A6D70] whitespace-nowrap">{i.getValue() ?? '—'}</span>,
-  }),
-  ch.accessor('CustName', {
-    header: 'ชื่อลูกค้า', size: 160,
-    cell: i => <span className="text-xs max-w-[160px] truncate block">{i.getValue() ?? '—'}</span>,
-  }),
-  ch.accessor('FieldSaleID', {
-    header: 'รหัสเซลล์', size: 90,
-    cell: i => <span className="text-xs text-[#6A6D70] whitespace-nowrap">{i.getValue() ?? '—'}</span>,
-  }),
-  ch.accessor('FieldSaleName', {
-    header: 'ชื่อเซลล์', size: 120,
-    cell: i => <span className="text-xs whitespace-nowrap">{i.getValue() ?? '—'}</span>,
-  }),
-  ch.accessor('DocRemark', {
-    header: 'Doc Remark', size: 160,
-    cell: i => <span className="text-xs max-w-[160px] truncate block text-[#6A6D70]">{i.getValue() ?? '—'}</span>,
-  }),
-  ch.accessor('Area', {
-    header: 'Area', size: 120,
-    cell: i => <span className="text-xs whitespace-nowrap">{i.getValue() ?? '—'}</span>,
-  }),
-  ch.accessor('account_type_name', {
-    header: 'แผนกที่ส่ง', size: 130,
-    cell: i => <span className="text-xs whitespace-nowrap">{i.getValue() ?? '—'}</span>,
-  }),
+    children,
+  }
+}
 
-  // ── GROUP 3: ระบบไปรษณีย์ (2 cols) ───────────────────────────────────────
-  ch.accessor('customer_name', {
-    header: 'ชื่อผู้รับ', size: 140,
-    cell: i => i.getValue()
-      ? <span className="text-xs max-w-[140px] truncate block">{i.getValue()}</span>
-      : <span className="text-[#C0C1C2]">—</span>,
-  }),
-  ch.accessor('product_details', {
-    header: 'สินค้า', size: 160,
-    cell: i => <span className="text-xs max-w-[160px] truncate block text-[#6A6D70]">{i.getValue() ?? '—'}</span>,
-  }),
+const MUTED = 'text-[#C0C1C2]'
+const fmtText = (v: unknown) => (v == null ? '—' : String(v))
 
-  // ── GROUP 4: น้ำหนัก + ค่าขนส่ง คำนวณ (2 cols) ──────────────────────────
-  ch.accessor(
-    row => {
-      const g = Number(row.weight_grams ?? 0)
-      if (!g) return null
-      if (row.dl_calculated_cost != null) return calculateLetterKg(g)
-      if (row.ems_calculated_cost != null) return calculateEmsKg(g)
-      return g
-    },
-    {
-      id: 'weight_kg',
-      header: ({ table }) => <span className="inline-flex items-center justify-end gap-1">น้ำหนัก (กก.)<SumBtn col="weight_kg" table={table} /></span>,
-      size: 120, meta: { align: 'right' } satisfies ColMeta,
-      cell: i => {
-        const item = i.row.original
-        if (item.dl_calculated_cost != null)
-          return <span className="font-semibold text-[#0070F2] text-xs">{fmtNum(calculateLetterKg(item.weight_grams), 2)}</span>
-        if (item.ems_calculated_cost != null)
-          return <span className="font-semibold text-[#C44500] text-xs">{fmtNum(calculateEmsKg(item.weight_grams), 0)}</span>
-        return <span className="text-xs">{fmtKg(item.weight_grams)}</span>
+function weightKg(row: LineSoJoin) {
+  const g = Number(row.weight_grams ?? 0)
+  if (!g) return null
+  if (row.dl_calculated_cost != null) return calculateLetterKg(g)
+  if (row.ems_calculated_cost != null) return calculateEmsKg(g)
+  return g
+}
+
+function rowDiff(row: LineSoJoin) {
+  const t = row.dl_calculated_cost ?? row.ems_calculated_cost ?? row.service_fee ?? null
+  const b = row.service_fee ?? null
+  const spz = hidesSpecialZone(row.service_name) ? 0 : Number(row.special_zone_rate ?? 0)
+  return t != null && b != null ? Number(b) - Number(t) - spz : null
+}
+
+/** Rows without an ISCODE match keep their orange tint. */
+function getRowStyle(p: RowClassParams<LineSoJoin>): RowStyle | undefined {
+  return p.data && p.data.PINo === null ? { backgroundColor: '#FEF7F1' } : undefined
+}
+
+/** Show the unsorted icon on every sortable column, like the old table. */
+const defaultColDef: Col = { unSortIcon: true }
+
+function buildColumns(sumCols: Set<string>, toggleSum: (col: string) => void): (Col | ColGroupDef<LineSoJoin>)[] {
+  const sum = (col: string): Col => ({
+    headerComponentParams: { innerHeaderComponent: SumHeader, innerHeaderComponentParams: { col, sumCols, toggleSum } },
+  })
+  return [
+    // ── GROUP 1: ข้อมูลไปรษณีย์ (7 cols) ─────────────────────────────────────
+    group('ข้อมูลไปรษณีย์จากไฟล์บริการ', '#F5FAF5', '#107E3E', '#C8E6C9', [
+      { field: 'deposit_datetime', headerName: 'วันฝากส่ง', width: 110, valueFormatter: (p) => fmtDate(p.value ?? null), cellClass: 'text-[#6A6D70]' },
+      {
+        field: 'barcode', headerName: 'Barcode', width: 160,
+        cellRenderer: (p: { value: string | null }) => <CopyCell value={p.value} className="font-mono text-[#107E3E] text-xs" />,
       },
-    },
-  ),
-  ch.accessor(
-    row => Number(row.dl_calculated_cost ?? row.ems_calculated_cost ?? row.service_fee ?? 0),
-    {
-      id: 'transport',
-      header: ({ table }) => <span className="inline-flex items-center justify-end gap-1">ค่าขนส่ง<SumBtn col="transport" table={table} /></span>,
-      size: 110, meta: { align: 'right' } satisfies ColMeta,
-      cell: i => {
-        const item = i.row.original
-        if (item.dl_calculated_cost != null)
-          return <span className="font-semibold text-[#0070F2] text-xs">{fmtNum(item.dl_calculated_cost, 0)}</span>
-        if (item.ems_calculated_cost != null)
-          return <span className="font-semibold text-[#C44500] text-xs">{fmtNum(item.ems_calculated_cost, 0)}</span>
-        return <span className="text-xs">{fmtNum(item.service_fee)}</span>
-      },
-    },
-  ),
+      { field: 'destination_code', headerName: 'รหัสปลายทาง', width: 100, valueFormatter: (p) => fmtText(p.value), cellClass: 'text-[#6A6D70]' },
+      { field: 'destination_name', headerName: 'ชื่อปลายทาง', width: 140, valueFormatter: (p) => fmtText(p.value) },
+      { field: 'weight_grams', headerName: 'น้ำหนัก(g) Before', width: 130, type: 'rightAligned', valueFormatter: (p) => fmtNum(p.value ?? null, 0), ...sum('weight_grams') },
+      { field: 'service_name', headerName: 'บริการ', width: 90, valueFormatter: (p) => fmtText(p.value) },
+      { field: 'service_fee', headerName: 'ค่าบริการ Before', width: 130, type: 'rightAligned', valueFormatter: (p) => fmtNum(p.value ?? null), ...sum('service_fee') },
+    ]),
 
-  // ── GROUP 5: พื้นที่พิเศษ (1 col) ────────────────────────────────────────
-  ch.accessor('special_zone_rate', {
-    header: ({ table }) => <span className="inline-flex items-center justify-end gap-1">อัตราพื้นที่พิเศษ<SumBtn col="special_zone_rate" table={table} /></span>,
-    size: 140, meta: { align: 'right' } satisfies ColMeta,
-    cell: i => {
-      if (hidesSpecialZone(i.row.original.service_name)) return <span className="text-[#C0C1C2]">—</span>
-      return i.getValue() != null
-        ? <span className="font-semibold text-[#C44500] text-xs">{fmtNum(i.getValue(), 0)}</span>
-        : <span className="text-[#C0C1C2]">—</span>
-    },
-  }),
-
-  // ── GROUP 6: Diff (1 col) ─────────────────────────────────────────────────
-  ch.accessor(
-    row => {
-      const t = row.dl_calculated_cost ?? row.ems_calculated_cost ?? row.service_fee ?? null
-      const b = row.service_fee ?? null
-      const spz = hidesSpecialZone(row.service_name) ? 0 : Number(row.special_zone_rate ?? 0)
-      return t != null && b != null ? Number(b) - Number(t) - spz : null
-    },
-    {
-      id: 'diff',
-      header: ({ table }) => <span className="inline-flex items-center justify-end gap-1">Diff<SumBtn col="diff" table={table} /></span>,
-      size: 100, meta: { align: 'right' } satisfies ColMeta,
-      cell: i => {
-        const diff = i.getValue() as number | null
-        if (diff == null) return <span className="text-[#C0C1C2]">—</span>
-        if (diff === 0) return <span className="text-[#6A6D70] text-xs font-semibold">0.00</span>
-        return <span className={clsx('font-semibold text-xs whitespace-nowrap', diff > 0 ? 'text-[#BB0000]' : 'text-[#107E3E]')}>{diff > 0 ? '+' : ''}{fmtNum(diff)}</span>
+    // ── GROUP 2: ISCODE (10 cols) ──────────────────────────────────────────────
+    group('ISCODE', '#EBF5FE', '#0057B8', '#BDD9F7', [
+      {
+        field: 'PINo', headerName: 'PI No', width: 130,
+        cellRenderer: (p: { value: string | null }) => p.value
+          ? <CopyCell value={p.value} className="font-mono text-[#0070F2] text-xs" />
+          : <span className="text-[#C44500] flex items-center gap-1 text-xs h-full"><AlertTriangle className="w-3 h-3" /> ไม่พบ</span>,
       },
-    },
-  ),
-]
+      {
+        field: 'DINo', headerName: 'DI No', width: 120,
+        cellRenderer: (p: { value: string | null }) => <CopyCell value={p.value} className="font-mono text-[#6A6D70] text-xs" />,
+      },
+      { field: 'PONo', headerName: 'PO No', width: 100, valueFormatter: (p) => fmtText(p.value), cellClass: 'font-mono' },
+      { field: 'CustID', headerName: 'รหัสลูกค้า', width: 90, valueFormatter: (p) => fmtText(p.value), cellClass: 'text-[#6A6D70]' },
+      { field: 'CustName', headerName: 'ชื่อลูกค้า', width: 160, valueFormatter: (p) => fmtText(p.value), tooltipField: 'CustName' },
+      { field: 'FieldSaleID', headerName: 'รหัสเซลล์', width: 90, valueFormatter: (p) => fmtText(p.value), cellClass: 'text-[#6A6D70]' },
+      { field: 'FieldSaleName', headerName: 'ชื่อเซลล์', width: 120, valueFormatter: (p) => fmtText(p.value) },
+      { field: 'DocRemark', headerName: 'Doc Remark', width: 160, valueFormatter: (p) => fmtText(p.value), cellClass: 'text-[#6A6D70]', tooltipField: 'DocRemark' },
+      { field: 'Area', headerName: 'Area', width: 120, valueFormatter: (p) => fmtText(p.value) },
+      { field: 'account_type_name', headerName: 'แผนกที่ส่ง', width: 130, valueFormatter: (p) => fmtText(p.value) },
+    ]),
+
+    // ── GROUP 3: ระบบไปรษณีย์ (2 cols) ───────────────────────────────────────
+    group('ระบบไปรษณีย์', '#EBF5FE', '#0070F2', '#BDD9F7', [
+      { field: 'customer_name', headerName: 'ชื่อผู้รับ', width: 140, valueFormatter: (p) => p.value || '—', cellClass: (p) => (p.value ? '' : MUTED), tooltipField: 'customer_name' },
+      { field: 'product_details', headerName: 'สินค้า', width: 160, valueFormatter: (p) => fmtText(p.value), cellClass: 'text-[#6A6D70]', tooltipField: 'product_details' },
+    ]),
+
+    // ── GROUP 4: น้ำหนัก + ค่าขนส่ง คำนวณ (2 cols) ──────────────────────────
+    group('ข้อมูลไปรษณีย์จากไฟล์บริการ', '#F5FAF5', '#107E3E', '#C8E6C9', [
+      {
+        colId: 'weight_kg', headerName: 'น้ำหนัก (กก.)', width: 120, type: 'rightAligned',
+        valueGetter: (p) => (p.data ? weightKg(p.data) : null),
+        valueFormatter: (p) => {
+          const item = p.data
+          if (!item) return ''
+          if (item.dl_calculated_cost != null) return fmtNum(calculateLetterKg(item.weight_grams), 2)
+          if (item.ems_calculated_cost != null) return fmtNum(calculateEmsKg(item.weight_grams), 0)
+          return fmtKg(item.weight_grams)
+        },
+        cellClass: (p) => p.data?.dl_calculated_cost != null ? 'font-semibold text-[#0070F2]'
+          : p.data?.ems_calculated_cost != null ? 'font-semibold text-[#C44500]' : '',
+        ...sum('weight_kg'),
+      },
+      {
+        colId: 'transport', headerName: 'ค่าขนส่ง', width: 110, type: 'rightAligned',
+        valueGetter: (p) => (p.data ? Number(p.data.dl_calculated_cost ?? p.data.ems_calculated_cost ?? p.data.service_fee ?? 0) : null),
+        valueFormatter: (p) => {
+          const item = p.data
+          if (!item) return ''
+          if (item.dl_calculated_cost != null) return fmtNum(item.dl_calculated_cost, 0)
+          if (item.ems_calculated_cost != null) return fmtNum(item.ems_calculated_cost, 0)
+          return fmtNum(item.service_fee)
+        },
+        cellClass: (p) => p.data?.dl_calculated_cost != null ? 'font-semibold text-[#0070F2]'
+          : p.data?.ems_calculated_cost != null ? 'font-semibold text-[#C44500]' : '',
+        ...sum('transport'),
+      },
+    ]),
+
+    // ── GROUP 5: พื้นที่พิเศษ (1 col) ────────────────────────────────────────
+    group('พื้นที่พิเศษ', '#FEF7F1', '#C44500', '#F8C592', [
+      {
+        field: 'special_zone_rate', headerName: 'อัตราพื้นที่พิเศษ', width: 140, type: 'rightAligned',
+        valueFormatter: (p) => (hidesSpecialZone(p.data?.service_name) || p.value == null ? '—' : fmtNum(p.value, 0)),
+        cellClass: (p) => (hidesSpecialZone(p.data?.service_name) || p.value == null ? MUTED : 'font-semibold text-[#C44500]'),
+        ...sum('special_zone_rate'),
+      },
+    ]),
+
+    // ── GROUP 6: Diff (1 col) ─────────────────────────────────────────────────
+    group('Diff', '#F2F4F7', '#6A6D70', '#EBEBEB', [
+      {
+        colId: 'diff', headerName: 'Diff', width: 100, type: 'rightAligned',
+        valueGetter: (p) => (p.data ? rowDiff(p.data) : null),
+        valueFormatter: (p) => {
+          const diff = p.value as number | null
+          if (diff == null) return '—'
+          if (diff === 0) return '0.00'
+          return `${diff > 0 ? '+' : ''}${fmtNum(diff)}`
+        },
+        cellClass: (p) => {
+          const diff = p.value as number | null
+          if (diff == null) return MUTED
+          if (diff === 0) return 'text-[#6A6D70] font-semibold'
+          return clsx('font-semibold', diff > 0 ? 'text-[#BB0000]' : 'text-[#107E3E]')
+        },
+        ...sum('diff'),
+      },
+    ]),
+  ]
+}
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
@@ -477,10 +455,10 @@ export default function LineSoPage() {
   const [area, setArea]           = useState('')
   const [serviceType, setServiceType] = useState('')
   const [page, setPage]           = useState(1)
+  const [perPage, setPerPage]     = useState(15)
   const [exporting, setExporting] = useState(false)
   const [sumCols, setSumCols]     = useState<Set<string>>(new Set())
   const [sumScope, setSumScope]   = useState<'page' | 'all'>('page')
-  const [sorting, setSorting]     = useState<SortingState>([])
 
   const resetPage = () => setPage(1)
 
@@ -535,11 +513,12 @@ export default function LineSoPage() {
 
   // ── Queries ──────────────────────────────────────────────────────────────
 
-  const { data, isLoading } = useQuery<PaginatedResponse<LineSoJoin>>({
-    queryKey: ['line-so', search, dateFrom, dateTo, noPiNumber, area, serviceType, page],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<LineSoJoin>>({
+    queryKey: ['line-so', search, dateFrom, dateTo, noPiNumber, area, serviceType, page, perPage],
     queryFn: () =>
-      api.get('/iscode/line-so', { params: { search, date_from: dateFrom || undefined, date_to: dateTo || undefined, no_pi_number: noPiNumber ? 1 : undefined, area: area || undefined, service_type: serviceType || undefined, page, per_page: 15 } }).then((r) => r.data),
+      api.get('/iscode/line-so', { params: { search, date_from: dateFrom || undefined, date_to: dateTo || undefined, no_pi_number: noPiNumber ? 1 : undefined, area: area || undefined, service_type: serviceType || undefined, page, per_page: perPage } }).then((r) => r.data),
     enabled: can('line-so.view'),
+    placeholderData: keepPreviousData,
   })
 
   const { data: summaryData, isFetching: summaryLoading } = useQuery<{
@@ -589,22 +568,11 @@ export default function LineSoPage() {
     }
   }, [data])
 
-  // ── TanStack Table ────────────────────────────────────────────────────────
+  // ── AG Grid ───────────────────────────────────────────────────────────────
 
   const items = data?.data ?? []
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const columns = useMemo(() => COLUMNS, [])
-
-  const table = useReactTable({
-    data: items,
-    columns,
-    state: { sorting },
-    onSortingChange: setSorting,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    meta: { sumCols, toggleSum } satisfies TableMeta,
-  })
+  const columnDefs = useMemo(() => buildColumns(sumCols, toggleSum), [sumCols, toggleSum])
 
   // ── Guard ─────────────────────────────────────────────────────────────────
 
@@ -616,8 +584,6 @@ export default function LineSoPage() {
       </div>
     )
   }
-
-  const colCount = table.getVisibleLeafColumns().length
 
   return (
     <div className="space-y-4">
@@ -684,135 +650,53 @@ export default function LineSoPage() {
 
       {/* Table */}
       <div className="bg-white border border-[#EBEBEB] rounded">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm" style={{ minWidth: '2400px' }}>
-            <thead>
-              {/* Row 1: Group headers (manual) */}
-              <tr className="border-b border-[#EBEBEB]">
-                <GH label="ข้อมูลไปรษณีย์จากไฟล์บริการ" span={7}  color="bg-[#F5FAF5] text-[#107E3E] border-[#C8E6C9]" />
-                <GH label="ISCODE"                         span={10} color="bg-[#EBF5FE] text-[#0057B8] border-[#BDD9F7]" />
-                <GH label="ระบบไปรษณีย์"                  span={2}  color="bg-[#EBF5FE] text-[#0070F2] border-[#BDD9F7]" />
-                <GH label="ข้อมูลไปรษณีย์จากไฟล์บริการ" span={2}  color="bg-[#F5FAF5] text-[#107E3E] border-[#C8E6C9]" />
-                <GH label="พื้นที่พิเศษ"                  span={1}  color="bg-[#FEF7F1] text-[#C44500] border-[#F8C592]" />
-                <GH label="Diff"                           span={1}  color="bg-[#F2F4F7] text-[#6A6D70] border-[#EBEBEB]" />
-              </tr>
-              {/* Row 2: Column headers with sort (TanStack) */}
-              {table.getHeaderGroups().map(hg => (
-                <tr key={hg.id} className="bg-[#F2F4F7] border-b border-[#EBEBEB]">
-                  {hg.headers.map(header => {
-                    const meta    = header.column.columnDef.meta as ColMeta | undefined
-                    const isRight = meta?.align === 'right'
-                    const sorted  = header.column.getIsSorted()
-                    const canSort = header.column.getCanSort()
-                    return (
-                      <th
-                        key={header.id}
-                        style={{ width: header.column.columnDef.size, minWidth: header.column.columnDef.size }}
-                        onClick={canSort ? header.column.getToggleSortingHandler() : undefined}
-                        className={clsx(
-                          'px-4 py-3 font-semibold text-[#32363A] whitespace-nowrap',
-                          isRight ? 'text-right' : 'text-left',
-                          canSort && 'cursor-pointer hover:bg-[#E8EDF3] select-none',
-                        )}
-                      >
-                        {header.isPlaceholder ? null : (
-                          <span className={clsx('inline-flex items-center gap-1', isRight && 'flex-row-reverse')}>
-                            {flexRender(header.column.columnDef.header, header.getContext())}
-                            <SortIcon sorted={sorted} />
-                          </span>
-                        )}
-                      </th>
-                    )
-                  })}
-                </tr>
-              ))}
-            </thead>
-            <tbody className="divide-y divide-[#EBEBEB]">
-              {isLoading ? (
-                [...Array(8)].map((_, i) => (
-                  <tr key={i}>
-                    {[...Array(colCount)].map((_, j) => (
-                      <td key={j} className="px-4 py-3">
-                        <div className="h-4 bg-[#F5F5F5] rounded animate-pulse" />
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              ) : table.getRowModel().rows.length === 0 ? (
-                <tr>
-                  <td colSpan={colCount} className="px-5 py-12 text-center text-[#6A6D70]">
-                    <FileSpreadsheet className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    ไม่พบข้อมูล
-                  </td>
-                </tr>
-              ) : (
-                table.getRowModel().rows.map(row => {
-                  const item = row.original
-                  const hasIscode = item.PINo !== null
-                  return (
-                    <tr
-                      key={row.id}
-                      className={clsx('hover:bg-[#EBF5FE] transition-colors', !hasIscode && 'bg-[#FEF7F1]')}
-                    >
-                      {row.getVisibleCells().map(cell => {
-                        const meta    = cell.column.columnDef.meta as ColMeta | undefined
-                        const isRight = meta?.align === 'right'
-                        return (
-                          <td key={cell.id} className={clsx('px-4 py-3', isRight && 'text-right')}>
-                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                          </td>
-                        )
-                      })}
-                    </tr>
-                  )
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+        <DataGrid<LineSoJoin>
+          rowData={items}
+          columnDefs={columnDefs}
+          defaultColDef={defaultColDef}
+          getRowStyle={getRowStyle}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-[#6A6D70] text-sm">ไม่พบข้อมูล</span>'
+        />
 
-        {/* Pagination + sum footer */}
-        {data && (data.last_page > 1 || sumCols.size > 0) && (() => {
+        {/* Sum footer */}
+        {data && sumCols.size > 0 && (() => {
           const displaySums  = sumScope === 'all' && summaryData ? summaryData : sums
           const displayCount = sumScope === 'all' ? (summaryData?.total_count ?? data.total ?? 0) : items.length
           return (
-            <div className="px-5 py-3 border-t border-[#EBEBEB] flex items-center justify-between gap-4 text-sm text-[#6A6D70] flex-wrap">
-              <div className="flex items-center gap-4 flex-wrap min-w-0">
-                <span className="whitespace-nowrap">หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total?.toLocaleString('th-TH')} รายการ)</span>
-                {sumCols.size > 0 && (
-                  <div className="flex items-center gap-3 flex-wrap text-xs border-l border-[#EBEBEB] pl-4">
-                    <div className="flex items-center gap-1 text-[#6A6D70] font-semibold">
-                      <span>Σ</span>
-                      <button onClick={() => setSumScope('page')} className={clsx('px-1.5 py-0.5 rounded transition-colors', sumScope === 'page' ? 'bg-[#EBF5FE] text-[#0070F2]' : 'hover:text-[#32363A]')}>หน้านี้ ({items.length})</button>
-                      <span className="text-[#C0C1C2]">/</span>
-                      <button onClick={() => setSumScope('all')} className={clsx('px-1.5 py-0.5 rounded transition-colors', sumScope === 'all' ? 'bg-[#EBF5FE] text-[#0070F2]' : 'hover:text-[#32363A]')}>ทั้งหมด ({data.total?.toLocaleString('th-TH')})</button>
-                    </div>
-                    {summaryLoading && sumScope === 'all'
-                      ? <span className="text-[#6A6D70] animate-pulse">กำลังคำนวณ...</span>
-                      : <>
-                        <span className="text-[#6A6D70]">{displayCount.toLocaleString('th-TH')} รายการ</span>
-                        {sumCols.has('weight_grams')    && <span className="whitespace-nowrap">น้ำหนัก(g) Before <strong className="text-[#32363A]">{fmtNum(displaySums.weight_grams, 0)}</strong></span>}
-                        {sumCols.has('service_fee')     && <span className="whitespace-nowrap">ค่าบริการ Before <strong className="text-[#32363A]">{fmtNum(displaySums.service_fee)}</strong></span>}
-                        {sumCols.has('weight_kg')       && <span className="whitespace-nowrap">น้ำหนัก(กก.) <strong className="text-[#32363A]">{fmtNum(displaySums.weight_kg, 2)}</strong></span>}
-                        {sumCols.has('transport')       && <span className="whitespace-nowrap">ค่าขนส่ง <strong className="text-[#32363A]">{fmtNum(displaySums.transport, 0)}</strong></span>}
-                        {sumCols.has('special_zone_rate') && <span className="whitespace-nowrap">พื้นที่พิเศษ <strong className="text-[#C44500]">{fmtNum(displaySums.special_zone_rate, 0)}</strong></span>}
-                        {sumCols.has('diff') && (
-                          <span className="whitespace-nowrap">Diff <strong className={displaySums.diff > 0 ? 'text-[#BB0000]' : displaySums.diff < 0 ? 'text-[#107E3E]' : 'text-[#6A6D70]'}>{displaySums.diff > 0 ? '+' : ''}{fmtNum(displaySums.diff)}</strong></span>
-                        )}
-                      </>
-                    }
-                  </div>
-                )}
+            <div className="px-5 py-3 border-t border-[#EBEBEB] flex items-center gap-3 flex-wrap text-xs text-[#6A6D70]">
+              <div className="flex items-center gap-1 text-[#6A6D70] font-semibold">
+                <span>Σ</span>
+                <button onClick={() => setSumScope('page')} className={clsx('px-1.5 py-0.5 rounded transition-colors', sumScope === 'page' ? 'bg-[#EBF5FE] text-[#0070F2]' : 'hover:text-[#32363A]')}>หน้านี้ ({items.length})</button>
+                <span className="text-[#C0C1C2]">/</span>
+                <button onClick={() => setSumScope('all')} className={clsx('px-1.5 py-0.5 rounded transition-colors', sumScope === 'all' ? 'bg-[#EBF5FE] text-[#0070F2]' : 'hover:text-[#32363A]')}>ทั้งหมด ({data.total?.toLocaleString('th-TH')})</button>
               </div>
-              {data.last_page > 1 && (
-                <div className="flex gap-2 shrink-0">
-                  <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-[#EBEBEB] rounded text-[#0070F2] disabled:opacity-40 hover:bg-[#EBF5FE] transition-colors">ก่อนหน้า</button>
-                  <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-[#EBEBEB] rounded text-[#0070F2] disabled:opacity-40 hover:bg-[#EBF5FE] transition-colors">ถัดไป</button>
-                </div>
-              )}
+              {summaryLoading && sumScope === 'all'
+                ? <span className="text-[#6A6D70] animate-pulse">กำลังคำนวณ...</span>
+                : <>
+                  <span className="text-[#6A6D70]">{displayCount.toLocaleString('th-TH')} รายการ</span>
+                  {sumCols.has('weight_grams')    && <span className="whitespace-nowrap">น้ำหนัก(g) Before <strong className="text-[#32363A]">{fmtNum(displaySums.weight_grams, 0)}</strong></span>}
+                  {sumCols.has('service_fee')     && <span className="whitespace-nowrap">ค่าบริการ Before <strong className="text-[#32363A]">{fmtNum(displaySums.service_fee)}</strong></span>}
+                  {sumCols.has('weight_kg')       && <span className="whitespace-nowrap">น้ำหนัก(กก.) <strong className="text-[#32363A]">{fmtNum(displaySums.weight_kg, 2)}</strong></span>}
+                  {sumCols.has('transport')       && <span className="whitespace-nowrap">ค่าขนส่ง <strong className="text-[#32363A]">{fmtNum(displaySums.transport, 0)}</strong></span>}
+                  {sumCols.has('special_zone_rate') && <span className="whitespace-nowrap">พื้นที่พิเศษ <strong className="text-[#C44500]">{fmtNum(displaySums.special_zone_rate, 0)}</strong></span>}
+                  {sumCols.has('diff') && (
+                    <span className="whitespace-nowrap">Diff <strong className={displaySums.diff > 0 ? 'text-[#BB0000]' : displaySums.diff < 0 ? 'text-[#107E3E]' : 'text-[#6A6D70]'}>{displaySums.diff > 0 ? '+' : ''}{fmtNum(displaySums.diff)}</strong></span>
+                  )}
+                </>
+              }
             </div>
           )
         })()}
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
     </div>
   )

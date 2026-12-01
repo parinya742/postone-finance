@@ -2,10 +2,13 @@
 
 import api from '@/lib/api'
 import { SpecialPostalZone, PaginatedResponse } from '@/lib/types'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { Plus, Pencil, Trash2, Search, Lock, MapPin, X } from 'lucide-react'
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useState, useMemo } from 'react'
+import { Plus, Pencil, Trash2, Search, Lock, X } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 const EMPTY_FORM = {
   seq: '',
@@ -161,18 +164,96 @@ export default function SpecialPostalZonesPage() {
   const [page, setPage] = useState(1)
   const [editingItem, setEditingItem] = useState<SpecialPostalZone | null>(null)
   const [showForm, setShowForm] = useState(false)
+  const [perPage, setPerPage] = useState(20)
 
-  const { data, isLoading } = useQuery<PaginatedResponse<SpecialPostalZone>>({
-    queryKey: ['special-postal-zones', search, page],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<SpecialPostalZone>>({
+    queryKey: ['special-postal-zones', search, page, perPage],
     queryFn: () =>
-      api.get('/special-postal-zones', { params: { search, page, per_page: 20 } }).then((r) => r.data),
+      api.get('/special-postal-zones', { params: { search, page, per_page: perPage } }).then((r) => r.data),
     enabled: can('special-zones.view'),
+    placeholderData: keepPreviousData,
   })
 
   const deleteItem = useMutation({
     mutationFn: (id: number) => api.delete(`/special-postal-zones/${id}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['special-postal-zones'] }),
   })
+
+  const canEdit = can('special-zones.edit')
+  const canDelete = can('special-zones.delete')
+  const deleteMutate = deleteItem.mutate
+
+  const columnDefs = useMemo<ColDef<SpecialPostalZone>[]>(
+    () => [
+      { field: 'seq', headerName: 'ลำดับ', width: 90, type: 'rightAligned', cellClass: 'text-xs text-slate-500' },
+      {
+        field: 'area_group',
+        headerName: 'กลุ่ม',
+        width: 90,
+        type: 'rightAligned',
+        cellRenderer: ({ value }: ICellRendererParams<SpecialPostalZone, number>) => (
+          <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-violet-100 text-violet-700 text-xs font-semibold">
+            {value}
+          </span>
+        ),
+      },
+      { field: 'province', headerName: 'จังหวัด', width: 150, cellClass: 'text-slate-700' },
+      { field: 'office_name', headerName: 'ชื่อที่ทำการ', width: 180, cellClass: 'text-slate-800 font-medium' },
+      { field: 'postal_code', headerName: 'รหัสไปรษณีย์', width: 130, cellClass: 'text-center font-mono text-xs text-blue-700 bg-blue-50/40' },
+      {
+        field: 'area_description',
+        headerName: 'พื้นที่',
+        flex: 1,
+        minWidth: 200,
+        tooltipField: 'area_description',
+        cellClass: 'text-slate-500 text-xs',
+        cellRenderer: ({ value }: ICellRendererParams<SpecialPostalZone, string | null>) =>
+          value ?? <span className="text-slate-300">—</span>,
+      },
+      {
+        field: 'rate',
+        headerName: 'อัตรา',
+        width: 110,
+        type: 'rightAligned',
+        cellClass: 'font-semibold text-slate-800',
+        valueFormatter: (p) => Number(p.value).toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 }),
+      },
+      {
+        colId: 'actions',
+        headerName: '',
+        width: 100,
+        pinned: 'right',
+        sortable: false,
+        resizable: false,
+        cellRenderer: ({ data: item }: ICellRendererParams<SpecialPostalZone>) =>
+          item ? (
+            <div className="flex items-center justify-end gap-1 h-full">
+              {canEdit && (
+                <button
+                  onClick={() => { setEditingItem(item); setShowForm(true) }}
+                  className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                >
+                  <Pencil className="w-4 h-4" />
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  onClick={() => {
+                    if (confirm(`ลบ "${item.office_name} (${item.postal_code})"?`)) {
+                      deleteMutate(item.id)
+                    }
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          ) : null,
+      },
+    ],
+    [canEdit, canDelete, deleteMutate],
+  )
 
   if (!can('special-zones.view')) {
     return (
@@ -215,97 +296,22 @@ export default function SpecialPostalZonesPage() {
         />
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="text-center px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ลำดับ</th>
-              <th className="text-center px-4 py-3 font-medium text-slate-600 whitespace-nowrap">กลุ่ม</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">จังหวัด</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ชื่อที่ทำการ</th>
-              <th className="text-center px-4 py-3 font-medium text-slate-600 whitespace-nowrap">รหัสไปรษณีย์</th>
-              <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">พื้นที่</th>
-              <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">อัตรา</th>
-              <th className="px-4 py-3" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {isLoading ? (
-              [...Array(8)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(8)].map((_, j) => (
-                    <td key={j} className="px-4 py-3">
-                      <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={8} className="px-5 py-12 text-center text-slate-400">
-                  <MapPin className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  ไม่พบข้อมูล
-                </td>
-              </tr>
-            ) : (
-              items.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                  <td className="px-4 py-3 text-center text-xs text-slate-500">{item.seq}</td>
-                  <td className="px-4 py-3 text-center">
-                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-violet-100 text-violet-700 text-xs font-semibold">
-                      {item.area_group}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{item.province}</td>
-                  <td className="px-4 py-3 text-slate-800 font-medium whitespace-nowrap">{item.office_name}</td>
-                  <td className="px-4 py-3 text-center font-mono text-xs text-blue-700 bg-blue-50/40">{item.postal_code}</td>
-                  <td className="px-4 py-3 text-slate-500 text-xs max-w-[200px] truncate">
-                    {item.area_description ?? <span className="text-slate-300">—</span>}
-                  </td>
-                  <td className="px-4 py-3 text-right font-semibold text-slate-800">
-                    {Number(item.rate).toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center justify-end gap-1">
-                      {can('special-zones.edit') && (
-                        <button
-                          onClick={() => { setEditingItem(item); setShowForm(true) }}
-                          className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                      )}
-                      {can('special-zones.delete') && (
-                        <button
-                          onClick={() => {
-                            if (confirm(`ลบ "${item.office_name} (${item.postal_code})"?`)) {
-                              deleteItem.mutate(item.id)
-                            }
-                          }}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total?.toLocaleString('th-TH')} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<SpecialPostalZone>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบข้อมูล</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
 
       {showForm && (

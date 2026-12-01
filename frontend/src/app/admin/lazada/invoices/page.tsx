@@ -2,10 +2,13 @@
 
 import api from '@/lib/api'
 import { LazadaInvoices, LazadaShop, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
+import { useState, useMemo } from 'react'
 import { Search, Lock, FileText, ExternalLink } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 function fmtDate(d: string | null) {
   if (!d) return '—'
@@ -27,6 +30,7 @@ export default function LazadaInvoicesPage() {
   const [provider, setProvider] = useState('')
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
+  const [perPage, setPerPage] = useState(50)
 
   const { data: shopsData } = useQuery<PaginatedResponse<LazadaShop>>({
     queryKey: ['lazada-shops-all'],
@@ -34,14 +38,14 @@ export default function LazadaInvoicesPage() {
     enabled: can('lazada-invoices.view'),
   })
 
-  const { data, isLoading } = useQuery<PaginatedResponse<LazadaInvoices>>({
-    queryKey: ['lazada-invoices', search, page, shopName, invoiceType, provider, startDate, endDate],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<LazadaInvoices>>({
+    queryKey: ['lazada-invoices', search, page, perPage, shopName, invoiceType, provider, startDate, endDate],
     queryFn: () =>
       api.get('/lazada/invoices', {
         params: {
           search: search || undefined,
           page,
-          per_page: 50,
+          per_page: perPage,
           shop_name: shopName || undefined,
           invoice_type: invoiceType || undefined,
           provider: provider || undefined,
@@ -50,7 +54,79 @@ export default function LazadaInvoicesPage() {
         },
       }).then((r) => r.data),
     enabled: can('lazada-invoices.view'),
+    placeholderData: keepPreviousData,
   })
+
+  const columnDefs = useMemo<ColDef<LazadaInvoices>[]>(
+    () => [
+      {
+        field: 'invoice_date',
+        headerName: 'วันที่ใบแจ้งหนี้',
+        width: 140,
+        cellClass: 'text-xs text-slate-600',
+        valueFormatter: (p) => fmtDate(p.value ?? null),
+      },
+      {
+        field: 'shop_name',
+        headerName: 'ร้านค้า',
+        flex: 1,
+        minWidth: 160,
+        cellClass: 'text-sm font-medium text-slate-700',
+      },
+      {
+        field: 'invoice_no',
+        headerName: 'เลขที่ใบแจ้งหนี้',
+        width: 180,
+        cellClass: 'font-mono text-xs text-blue-700',
+      },
+      {
+        field: 'invoice_type',
+        headerName: 'ประเภท',
+        width: 140,
+        cellRenderer: ({ value }: ICellRendererParams<LazadaInvoices, string | null>) =>
+          value ? (
+            <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${INVOICE_TYPE_COLORS[value] ?? 'bg-slate-100 text-slate-600'}`}>
+              {value}
+            </span>
+          ) : (
+            <span className="text-slate-300">—</span>
+          ),
+      },
+      {
+        field: 'provider',
+        headerName: 'Provider',
+        width: 140,
+        cellClass: 'text-xs text-slate-500',
+      },
+      {
+        field: 'invoice_period',
+        headerName: 'งวด',
+        width: 130,
+        cellClass: 'text-xs font-mono text-slate-500',
+      },
+      {
+        colId: 'actions',
+        headerName: '',
+        width: 70,
+        pinned: 'right',
+        sortable: false,
+        resizable: false,
+        cellRenderer: ({ data: item }: ICellRendererParams<LazadaInvoices>) =>
+          item?.s3_url ? (
+            <a
+              href={item.s3_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="p-1.5 text-slate-400 hover:text-orange-500 hover:bg-orange-50 rounded transition-colors inline-flex"
+              title="เปิดไฟล์ PDF"
+            >
+              <ExternalLink className="w-4 h-4" />
+            </a>
+          ) : null,
+      },
+    ],
+    [],
+  )
 
   if (!can('lazada-invoices.view')) {
     return (
@@ -148,86 +224,22 @@ export default function LazadaInvoicesPage() {
         )}
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[900px]">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">วันที่ใบแจ้งหนี้</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ร้านค้า</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">เลขที่ใบแจ้งหนี้</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ประเภท</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">Provider</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">งวด</th>
-                <th className="px-4 py-3" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {isLoading ? (
-                [...Array(8)].map((_, i) => (
-                  <tr key={i}>
-                    {[...Array(7)].map((_, j) => (
-                      <td key={j} className="px-4 py-3">
-                        <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center text-slate-400">
-                    <FileText className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    ไม่พบใบแจ้งหนี้
-                  </td>
-                </tr>
-              ) : (
-                items.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">{fmtDate(item.invoice_date)}</td>
-                    <td className="px-4 py-3">
-                      <span className="text-sm font-medium text-slate-700">{item.shop_name ?? '—'}</span>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-blue-700">{item.invoice_no}</td>
-                    <td className="px-4 py-3">
-                      {item.invoice_type ? (
-                        <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${INVOICE_TYPE_COLORS[item.invoice_type] ?? 'bg-slate-100 text-slate-600'}`}>
-                          {item.invoice_type}
-                        </span>
-                      ) : (
-                        <span className="text-slate-300">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-500">{item.provider ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs font-mono text-slate-500">{item.invoice_period ?? '—'}</td>
-                    <td className="px-4 py-3">
-                      {item.s3_url && (
-                        <a
-                          href={item.s3_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="p-1.5 text-slate-400 hover:text-orange-500 hover:bg-orange-50 rounded transition-colors inline-flex"
-                          title="เปิดไฟล์ PDF"
-                        >
-                          <ExternalLink className="w-4 h-4" />
-                        </a>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total?.toLocaleString('th-TH')} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<LazadaInvoices>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบใบแจ้งหนี้</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
 
       <p className="text-xs text-slate-400 flex items-center gap-1">

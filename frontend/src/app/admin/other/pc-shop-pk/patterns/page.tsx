@@ -5,15 +5,21 @@ import { useAuth } from '@/context/AuthContext'
 import { formatDateTime } from '@/components/pc-tracking/EdiTablePage'
 import { PcShopPkParseRow, PcShopPkPattern, PcShopPkPatternMode } from '@/lib/types'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { Lock, Plus, Pencil, Trash2, X, FlaskConical, Regex, Database } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Lock, Plus, Pencil, Trash2, X, FlaskConical, Regex } from 'lucide-react'
 import { FIELD_HELP, ParseResultTable, apiErrorMessage } from '../parse-result'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
 
 const inputCls =
   'w-full border border-[#89919A] rounded px-3 py-2 text-sm text-[#32363A] placeholder:text-[#9EA1A4] focus:outline-none focus:border-[#0070F2] focus:ring-1 focus:ring-[#0070F2] bg-white'
 const labelCls = 'block text-xs font-medium text-[#32363A] mb-1'
 const btnPrimary = 'inline-flex items-center gap-1.5 bg-[#0070F2] hover:bg-[#0064D9] disabled:opacity-60 text-white px-3.5 py-2 rounded text-sm font-medium transition-colors'
 const btnGhost = 'inline-flex items-center gap-1.5 border border-[#89919A] text-[#32363A] hover:bg-[#F5F5F5] disabled:opacity-60 px-3.5 py-2 rounded text-sm font-medium transition-colors'
+
+type RP = ICellRendererParams<PcShopPkPattern>
+
+const defaultsOf = (p: PcShopPkPattern): { qty?: string; price?: string } => (Array.isArray(p.defaults) ? {} : p.defaults)
 
 type PatternsResponse = { data: PcShopPkPattern[]; fields: string[] }
 type TestResponse = { data: PcShopPkParseRow[]; compiled: { regex: string; fields: string[] } | null }
@@ -325,6 +331,136 @@ export default function PcShopPkPatternsPage() {
     onError: (err) => alert(apiErrorMessage(err)),
   })
 
+  const { mutate: toggleActive, isPending: togglePending } = toggle
+  const { mutate: removePattern } = remove
+
+  const columnDefs = useMemo<ColDef<PcShopPkPattern>[]>(
+    () => [
+      { field: 'priority', headerName: 'ลำดับ', width: 80, cellClass: 'text-xs text-[#6A6D70]' },
+      {
+        field: 'name',
+        headerName: 'ชื่อ',
+        width: 240,
+        autoHeight: true,
+        cellRenderer: ({ data: p }: RP) =>
+          p ? (
+            <div className="py-2 leading-normal">
+              <div className="text-sm text-[#32363A] whitespace-nowrap">{p.name}</div>
+              {p.note && <div className="text-xs text-[#6A6D70] mt-0.5 max-w-60 whitespace-normal">{p.note}</div>}
+            </div>
+          ) : null,
+      },
+      {
+        colId: 'pattern',
+        headerName: 'รูปแบบ',
+        flex: 1,
+        minWidth: 240,
+        autoHeight: true,
+        valueGetter: (r) => (r.data ? (r.data.mode === 'template' ? r.data.template : r.data.regex) : null),
+        cellRenderer: ({ data: p }: RP) =>
+          p ? (
+            <div className="py-2 leading-normal">
+              {p.mode === 'template' ? (
+                <code className="font-mono text-xs text-[#0070F2] bg-[#EBF5FE] px-1.5 py-0.5 rounded whitespace-nowrap">{p.template}</code>
+              ) : (
+                <div className="flex items-start gap-1">
+                  <Regex className="w-3.5 h-3.5 text-[#C44500] mt-0.5 shrink-0" />
+                  <div className="whitespace-normal">
+                    <code className="font-mono text-xs text-[#32363A] break-all">{p.regex}</code>
+                    <div className="text-[11px] text-[#6A6D70]">{p.fields.join(', ')}</div>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null,
+      },
+      {
+        field: 'prefix',
+        headerName: 'Prefix',
+        width: 90,
+        cellClass: 'font-mono text-xs',
+        valueFormatter: (r) => r.value ?? '—',
+      },
+      {
+        colId: 'groups',
+        headerName: 'ใช้กับ',
+        width: 100,
+        cellClass: 'text-xs text-[#6A6D70]',
+        valueGetter: (r) => (r.data ? (r.data.group_ids.length ? `${r.data.group_ids.length} กลุ่ม` : 'ทุกแชท') : null),
+      },
+      {
+        colId: 'defaults',
+        headerName: 'ค่าเริ่มต้น',
+        width: 160,
+        sortable: false,
+        cellClass: 'text-xs text-[#6A6D70]',
+        valueGetter: (r) => {
+          if (!r.data) return null
+          const d = defaultsOf(r.data)
+          return [d.qty && `จำนวน ${d.qty}`, d.price && `ราคา ${d.price}`].filter(Boolean).join(' · ') || '—'
+        },
+      },
+      {
+        field: 'is_active',
+        headerName: 'สถานะ',
+        width: 90,
+        cellRenderer: ({ data: p }: RP) =>
+          p ? (
+            <button
+              disabled={!canEdit || togglePending}
+              onClick={() => toggleActive(p)}
+              className={`px-2 py-0.5 rounded text-xs font-medium leading-normal ${p.is_active ? 'bg-[#F1FDF6] text-[#107E3E]' : 'bg-[#F5F6F7] text-[#6A6D70]'} ${canEdit ? 'hover:ring-1 hover:ring-[#89919A]' : 'cursor-default'}`}
+              title={canEdit ? 'คลิกเพื่อเปิด/ปิด' : undefined}
+            >
+              {p.is_active ? 'เปิด' : 'ปิด'}
+            </button>
+          ) : null,
+      },
+      {
+        field: 'order_count',
+        headerName: 'จับได้',
+        width: 90,
+        type: 'rightAligned',
+        cellClass: 'text-xs',
+        valueFormatter: (r) => Number(r.value).toLocaleString('th-TH'),
+      },
+      {
+        field: 'last_matched_at',
+        headerName: 'จับล่าสุด',
+        width: 150,
+        cellClass: 'text-xs text-[#6A6D70]',
+        valueFormatter: (r) => formatDateTime(r.value),
+      },
+      {
+        colId: 'actions',
+        headerName: '',
+        width: 90,
+        pinned: 'right',
+        sortable: false,
+        resizable: false,
+        cellRenderer: ({ data: p }: RP) =>
+          p && canEdit ? (
+            <div className="flex items-center justify-end gap-1 h-full">
+              <button onClick={() => { setEditing(p); setShowForm(true) }} className="p-1.5 text-[#6A6D70] hover:text-[#0070F2] hover:bg-[#EBF5FE] rounded" title="แก้ไข">
+                <Pencil className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => {
+                  const warn = p.order_count > 0 ? `\nออเดอร์ที่จับได้แล้ว ${p.order_count} รายการจะยังอยู่ (แสดงเป็น "ลบแล้ว") — ถ้าแค่อยากหยุดใช้ ให้ปิดแทน` : ''
+                  if (confirm(`ลบรูปแบบ "${p.name}"?${warn}`)) removePattern(p.id)
+                }}
+                className="p-1.5 text-[#6A6D70] hover:text-[#AA0808] hover:bg-[#FFEAF4] rounded"
+                title="ลบ"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          ) : null,
+      },
+    ],
+    [canEdit, toggleActive, togglePending, removePattern],
+  )
+
   if (!can('pc-shop-pk-patterns.view')) {
     return (
       <div className="flex flex-col items-center justify-center h-64 text-[#6A6D70]">
@@ -354,93 +490,14 @@ export default function PcShopPkPatternsPage() {
       </div>
 
       <div className="bg-white border border-[#EBEBEB] rounded">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="bg-[#F5F6F7] border-b border-[#EBEBEB]">
-              <tr>
-                {['ลำดับ', 'ชื่อ', 'รูปแบบ', 'Prefix', 'ใช้กับ', 'ค่าเริ่มต้น', 'สถานะ', 'จับได้', 'จับล่าสุด', ''].map((h) => (
-                  <th key={h} className="text-left px-4 py-3 font-medium text-[#6A6D70] whitespace-nowrap">{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#F0F0F0]">
-              {isLoading ? (
-                [...Array(3)].map((_, i) => (
-                  <tr key={i}>{[...Array(10)].map((_, j) => <td key={j} className="px-4 py-3"><div className="h-4 bg-[#F0F0F0] rounded animate-pulse" /></td>)}</tr>
-                ))
-              ) : patterns.length === 0 ? (
-                <tr>
-                  <td colSpan={10} className="px-5 py-12 text-center text-[#6A6D70]">
-                    <Database className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    ยังไม่มีรูปแบบ — บอทจะไม่บันทึกออเดอร์จนกว่าจะเพิ่มอย่างน้อย 1 รูปแบบ
-                  </td>
-                </tr>
-              ) : (
-                patterns.map((p) => {
-                  const d: { qty?: string; price?: string } = Array.isArray(p.defaults) ? {} : p.defaults
-                  return (
-                    <tr key={p.id} className={`align-top hover:bg-[#F5F5F5] ${p.is_active ? '' : 'opacity-60'}`}>
-                      <td className="px-4 py-3 text-xs text-[#6A6D70]">{p.priority}</td>
-                      <td className="px-4 py-3">
-                        <div className="text-sm text-[#32363A] whitespace-nowrap">{p.name}</div>
-                        {p.note && <div className="text-xs text-[#6A6D70] mt-0.5 max-w-[240px]">{p.note}</div>}
-                      </td>
-                      <td className="px-4 py-3">
-                        {p.mode === 'template' ? (
-                          <code className="font-mono text-xs text-[#0070F2] bg-[#EBF5FE] px-1.5 py-0.5 rounded whitespace-nowrap">{p.template}</code>
-                        ) : (
-                          <div className="flex items-start gap-1">
-                            <Regex className="w-3.5 h-3.5 text-[#C44500] mt-0.5 shrink-0" />
-                            <div>
-                              <code className="font-mono text-xs text-[#32363A] break-all">{p.regex}</code>
-                              <div className="text-[11px] text-[#6A6D70]">{p.fields.join(', ')}</div>
-                            </div>
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs">{p.prefix ?? '—'}</td>
-                      <td className="px-4 py-3 text-xs text-[#6A6D70] whitespace-nowrap">{p.group_ids.length ? `${p.group_ids.length} กลุ่ม` : 'ทุกแชท'}</td>
-                      <td className="px-4 py-3 text-xs text-[#6A6D70] whitespace-nowrap">
-                        {[d.qty && `จำนวน ${d.qty}`, d.price && `ราคา ${d.price}`].filter(Boolean).join(' · ') || '—'}
-                      </td>
-                      <td className="px-4 py-3">
-                        <button
-                          disabled={!canEdit || toggle.isPending}
-                          onClick={() => toggle.mutate(p)}
-                          className={`px-2 py-0.5 rounded text-xs font-medium ${p.is_active ? 'bg-[#F1FDF6] text-[#107E3E]' : 'bg-[#F5F6F7] text-[#6A6D70]'} ${canEdit ? 'hover:ring-1 hover:ring-[#89919A]' : 'cursor-default'}`}
-                          title={canEdit ? 'คลิกเพื่อเปิด/ปิด' : undefined}
-                        >
-                          {p.is_active ? 'เปิด' : 'ปิด'}
-                        </button>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-right">{Number(p.order_count).toLocaleString('th-TH')}</td>
-                      <td className="px-4 py-3 text-xs text-[#6A6D70] whitespace-nowrap">{formatDateTime(p.last_matched_at)}</td>
-                      <td className="px-4 py-3">
-                        {canEdit && (
-                          <div className="flex items-center justify-end gap-1">
-                            <button onClick={() => { setEditing(p); setShowForm(true) }} className="p-1.5 text-[#6A6D70] hover:text-[#0070F2] hover:bg-[#EBF5FE] rounded" title="แก้ไข">
-                              <Pencil className="w-4 h-4" />
-                            </button>
-                            <button
-                              onClick={() => {
-                                const warn = p.order_count > 0 ? `\nออเดอร์ที่จับได้แล้ว ${p.order_count} รายการจะยังอยู่ (แสดงเป็น "ลบแล้ว") — ถ้าแค่อยากหยุดใช้ ให้ปิดแทน` : ''
-                                if (confirm(`ลบรูปแบบ "${p.name}"?${warn}`)) remove.mutate(p.id)
-                              }}
-                              className="p-1.5 text-[#6A6D70] hover:text-[#AA0808] hover:bg-[#FFEAF4] rounded"
-                              title="ลบ"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  )
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+        <DataGrid<PcShopPkPattern>
+          rowData={patterns}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          getRowId={(r) => String(r.data.id)}
+          getRowStyle={(r) => (r.data && !r.data.is_active ? { opacity: 0.6 } : undefined)}
+          overlayNoRowsTemplate='<span class="text-[#6A6D70] text-sm">ยังไม่มีรูปแบบ — บอทจะไม่บันทึกออเดอร์จนกว่าจะเพิ่มอย่างน้อย 1 รูปแบบ</span>'
+        />
       </div>
 
       <LiveTester />

@@ -42,21 +42,44 @@ class VrmController extends Controller
         return [$from, $to];
     }
 
-    /** Sales facts filtered by date range / site / sale type / article. */
+    /**
+     * Multi-value query param → trimmed non-empty strings.
+     * Accepts comma-separated (site=a,b — what the page sends, keeps the URL short), site[]=a&site[]=b, or a single site=a.
+     */
+    private function listParam(Request $request, string $param): array
+    {
+        $values = [];
+        foreach ((array) $request->query($param, []) as $v) {
+            if (is_scalar($v)) {
+                array_push($values, ...explode(',', (string) $v));
+            }
+        }
+
+        return array_values(array_unique(array_filter(array_map('trim', $values), fn ($v) => $v !== '')));
+    }
+
+    /** Selected sites (uppercased); empty = all. 'ALL' anywhere in the list also means all. */
+    private function sites(Request $request): array
+    {
+        $sites = array_map('strtoupper', $this->listParam($request, 'site'));
+
+        return in_array('ALL', $sites, true) ? [] : $sites;
+    }
+
+    /** Sales facts filtered by date range / sites / sale type / articles. */
     private function facts(Request $request, string $from, string $to): Builder
     {
         $q = $this->edi()->table('vrm.article_channel_sales_daily as f')
             ->whereBetween('f.period_date', [$from, $to]);
 
-        $site = strtoupper(trim((string) $request->query('site', '')));
-        if ($site !== '' && $site !== 'ALL') {
-            $q->where('f.site_no', $site);
+        if ($sites = $this->sites($request)) {
+            $q->whereIn('f.site_no', $sites);
         }
         if ($request->filled('sale_type')) {
             $q->where('f.sale_type', $request->query('sale_type'));
         }
-        if ($request->filled('art_no')) {
-            $q->where('f.art_no', $request->query('art_no'));
+        if ($arts = $this->listParam($request, 'art_no')) {
+            $q->whereIn('f.art_no', $arts);
         }
 
         return $q;
@@ -142,14 +165,14 @@ class VrmController extends Controller
                 'f.uom', 'a.vd_art_no', 'f.sale_type',
             ]);
 
-        // LINE orders reported by PCs in the same period (and branch, when one is selected)
-        $site = strtoupper(trim((string) $request->query('site', '')));
+        // LINE orders reported by PCs in the same period (and branches, when any are selected)
+        $sites = $this->sites($request);
         $lineOrders = $this->edi()->table('line_order_messages as o')
             ->leftJoin('line_users as u', 'u.user_id', '=', 'o.user_id')
             ->leftJoin('line_groups as g', 'g.group_id', '=', 'o.group_id')
             ->whereBetween('o.order_date_iso', [$from, $to])
             ->whereIn('o.group_id', PcTrackingController::lineGroupIds())
-            ->when($site !== '' && $site !== 'ALL', fn ($q) => $q->where('o.branch_code', $site))
+            ->when($sites, fn ($q) => $q->whereIn('o.branch_code', $sites))
             ->orderByDesc('o.parsed_at')
             ->get([
                 'o.parsed_at', 'o.order_date_iso', 'o.branch_code', 'o.sku',
@@ -161,9 +184,9 @@ class VrmController extends Controller
         AuditLog::record('export', 'vrm_sales', 0, 'VRM Sales Pivot', [
             'date_from' => $from,
             'date_to'   => $to,
-            'site'      => $request->query('site'),
+            'site'      => $sites,
             'sale_type' => $request->query('sale_type'),
-            'art_no'    => $request->query('art_no'),
+            'art_no'    => $this->listParam($request, 'art_no'),
             'record_count' => $raw->count(),
         ]);
 

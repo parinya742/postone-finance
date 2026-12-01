@@ -2,16 +2,27 @@
 
 import api from '@/lib/api'
 import { PostoneAccountType, PaginatedResponse } from '@/lib/types'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { Plus, Pencil, Trash2, Search, Lock, Tag, X } from 'lucide-react'
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useState, useMemo } from 'react'
+import { Plus, Pencil, Trash2, Search, Lock, X } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import clsx from 'clsx'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 const STATUS_COLORS: Record<string, string> = {
   Active: 'bg-green-100 text-green-700',
   Inactive: 'bg-gray-100 text-gray-500',
 }
+
+// Empty state: lucide "Tag" icon + text (overlay templates are HTML strings).
+const NO_ROWS_TEMPLATE =
+  '<div class="flex flex-col items-center text-slate-400 text-sm">' +
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-8 h-8 mb-2 opacity-40">' +
+  '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/>' +
+  '<circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg>' +
+  'ไม่พบข้อมูล</div>'
 
 function AccountTypeModal({
   item,
@@ -131,18 +142,74 @@ export default function AccountTypesPage() {
   const [page, setPage] = useState(1)
   const [editingItem, setEditingItem] = useState<PostoneAccountType | null>(null)
   const [showForm, setShowForm] = useState(false)
+  const [perPage, setPerPage] = useState(15)
 
-  const { data, isLoading } = useQuery<PaginatedResponse<PostoneAccountType>>({
-    queryKey: ['account-types', search, statusFilter, page],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<PostoneAccountType>>({
+    queryKey: ['account-types', search, statusFilter, page, perPage],
     queryFn: () =>
-      api.get('/account-types', { params: { search, status: statusFilter, page, per_page: 15 } }).then((r) => r.data),
+      api.get('/account-types', { params: { search, status: statusFilter, page, per_page: perPage } }).then((r) => r.data),
     enabled: can('account-types.view'),
+    placeholderData: keepPreviousData,
   })
 
   const deleteItem = useMutation({
     mutationFn: (id: number) => api.delete(`/account-types/${id}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['account-types'] }),
   })
+
+  const canEdit = can('account-types.edit')
+  const canDelete = can('account-types.delete')
+  const deleteMutate = deleteItem.mutate
+
+  const columnDefs = useMemo<ColDef<PostoneAccountType>[]>(
+    () => [
+      { field: 'id', headerName: 'ID', width: 90, cellClass: 'text-slate-400 text-xs font-mono' },
+      { field: 'name', headerName: 'ชื่อ', flex: 1, minWidth: 200, cellClass: 'font-medium text-slate-800' },
+      { field: 'shop_id', headerName: 'Shop ID', width: 130, cellClass: 'text-slate-500 font-mono text-xs' },
+      {
+        field: 'status',
+        headerName: 'สถานะ',
+        width: 130,
+        cellRenderer: ({ data: item }: ICellRendererParams<PostoneAccountType>) =>
+          item ? (
+            <span className={clsx('px-2.5 py-1 rounded-full text-xs font-medium', STATUS_COLORS[item.status] ?? 'bg-slate-100 text-slate-600')}>
+              {item.status}
+            </span>
+          ) : null,
+      },
+      { field: 'description', headerName: 'คำอธิบาย', flex: 1, minWidth: 200, cellClass: 'text-slate-500 text-xs', tooltipField: 'description' },
+      {
+        colId: 'actions',
+        headerName: '',
+        width: 100,
+        pinned: 'right',
+        sortable: false,
+        resizable: false,
+        cellRenderer: ({ data: item }: ICellRendererParams<PostoneAccountType>) =>
+          item ? (
+            <div className="flex items-center justify-end gap-1 h-full">
+              {canEdit && (
+                <button
+                  onClick={() => { setEditingItem(item); setShowForm(true) }}
+                  className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                >
+                  <Pencil className="w-4 h-4" />
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  onClick={() => { if (confirm(`ลบ "${item.name}"?`)) deleteMutate(item.id) }}
+                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          ) : null,
+      },
+    ],
+    [canEdit, canDelete, deleteMutate],
+  )
 
   if (!can('account-types.view')) {
     return (
@@ -195,80 +262,21 @@ export default function AccountTypesPage() {
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">ID</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">ชื่อ</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">Shop ID</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">สถานะ</th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">คำอธิบาย</th>
-              <th className="px-5 py-3" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {isLoading ? (
-              [...Array(5)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(6)].map((_, j) => (
-                    <td key={j} className="px-5 py-4"><div className="h-4 bg-slate-100 rounded animate-pulse" /></td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="px-5 py-12 text-center text-slate-400">
-                  <Tag className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  ไม่พบข้อมูล
-                </td>
-              </tr>
-            ) : (
-              items.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                  <td className="px-5 py-4 text-slate-400 text-xs font-mono">{item.id}</td>
-                  <td className="px-5 py-4 font-medium text-slate-800">{item.name}</td>
-                  <td className="px-5 py-4 text-slate-500 font-mono text-xs">{item.shop_id ?? '—'}</td>
-                  <td className="px-5 py-4">
-                    <span className={clsx('px-2.5 py-1 rounded-full text-xs font-medium', STATUS_COLORS[item.status] ?? 'bg-slate-100 text-slate-600')}>
-                      {item.status}
-                    </span>
-                  </td>
-                  <td className="px-5 py-4 text-slate-500 text-xs max-w-xs truncate">{item.description ?? '—'}</td>
-                  <td className="px-5 py-4">
-                    <div className="flex items-center justify-end gap-1">
-                      {can('account-types.edit') && (
-                        <button
-                          onClick={() => { setEditingItem(item); setShowForm(true) }}
-                          className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                      )}
-                      {can('account-types.delete') && (
-                        <button
-                          onClick={() => { if (confirm(`ลบ "${item.name}"?`)) deleteItem.mutate(item.id) }}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page}</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+        <DataGrid<PostoneAccountType>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          overlayNoRowsTemplate={NO_ROWS_TEMPLATE}
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
 
       {showForm && (

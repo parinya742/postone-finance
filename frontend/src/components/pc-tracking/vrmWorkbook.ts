@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx'
+import * as XLSX from 'xlsx-js-style'
 import { VrmExportResponse } from '@/lib/types'
 
 // Same 4 sheets as the n8n "vrm-export" workbook:
@@ -27,6 +27,15 @@ const num = (v: unknown) => (v === null || v === undefined || v === '' ? 0 : Num
 const round2 = (n: number) => Math.round(n * 100) / 100
 /** SKU "17919" → 17919 (as in the original workbook); anything else stays text. */
 const skuCell = (v: string | null) => (v && /^\d{1,15}$/.test(v) ? Number(v) : v)
+
+/** Set Arial on every cell of the sheet (keeps each cell's own number/date format in `z`). */
+function applyArial(ws: XLSX.WorkSheet) {
+  for (const key of Object.keys(ws)) {
+    if (key[0] === '!') continue
+    const cell = ws[key] as XLSX.CellObject
+    cell.s = { ...(cell.s ?? {}), font: { name: 'Arial', sz: 10 } }
+  }
+}
 
 /**
  * Rebuild a VRM import file from its staged rows (batches without an S3 copy).
@@ -126,6 +135,7 @@ export function buildVrmWorkbook(data: VrmExportResponse, { artLabel = '(All)', 
   XLSX.utils.book_append_sheet(wb, wsPivot, 'Pivot ART')
   XLSX.utils.book_append_sheet(wb, wsLine, 'line_orders')
   XLSX.utils.book_append_sheet(wb, wsLinePivot, 'Pivot_line_orders')
+  for (const ws of [wsRaw, wsPivot, wsLine, wsLinePivot]) applyArial(ws)
 
   XLSX.writeFile(wb, `VRM_${site || 'ALL'}_${data.date_from}_${data.date_to}.xlsx`)
 }

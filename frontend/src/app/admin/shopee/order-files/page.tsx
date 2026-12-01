@@ -2,10 +2,13 @@
 
 import api from '@/lib/api'
 import { ShopeeOrderFile, ShopeeShop, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Search, Lock, FileSpreadsheet, ExternalLink } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 function fmtDateTime(d: string | null) {
   if (!d) return '—'
@@ -22,11 +25,53 @@ function fmtNum(n: number | null) {
   return n.toLocaleString('th-TH')
 }
 
+function RowCountCell({ value }: ICellRendererParams<ShopeeOrderFile, number | null>) {
+  if (value == null) return '—'
+  return <span className="font-semibold text-slate-700">{fmtNum(value)}</span>
+}
+
+function DownloadCell({ data }: ICellRendererParams<ShopeeOrderFile>) {
+  if (!data?.s3_url) return null
+  return (
+    <a
+      href={data.s3_url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="p-1.5 text-slate-400 hover:text-orange-500 hover:bg-orange-50 rounded transition-colors inline-flex"
+      title="ดาวน์โหลดไฟล์"
+    >
+      <ExternalLink className="w-4 h-4" />
+    </a>
+  )
+}
+
+const columnDefs: ColDef<ShopeeOrderFile>[] = [
+  { field: 'id', headerName: 'ID', width: 80, cellClass: 'text-xs text-slate-500 text-center' },
+  { field: 'shop_name', headerName: 'ร้านค้า', pinned: 'left', width: 240, tooltipField: 'shop_name', cellClass: 'font-medium text-slate-800' },
+  { field: 'shop_id', headerName: 'Shop ID', width: 140, cellClass: 'font-mono text-xs text-slate-600' },
+  {
+    colId: 'range',
+    headerName: 'ช่วงวันที่',
+    width: 200,
+    valueGetter: (p) => p.data?.range_from ?? p.data?.range_to ?? null,
+    valueFormatter: (p) => {
+      const d = p.data
+      if (!d) return ''
+      return `${fmtDate(d.range_from)}${d.range_from && d.range_to ? ' – ' : ''}${fmtDate(d.range_to)}`
+    },
+    cellClass: 'text-xs font-mono text-slate-600',
+  },
+  { field: 'row_count', headerName: 'จำนวนแถว', width: 120, type: 'rightAligned', cellRenderer: RowCountCell },
+  { field: 'created_at', headerName: 'สร้างเมื่อ', width: 160, valueFormatter: (p) => fmtDateTime(p.value), cellClass: 'text-xs text-slate-400' },
+  { colId: 'actions', headerName: '', width: 70, pinned: 'right', sortable: false, resizable: false, cellRenderer: DownloadCell },
+]
+
 export default function ShopeeOrderFilesPage() {
   const { can } = useAuth()
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
   const [shopName, setShopName] = useState('')
+  const [perPage, setPerPage] = useState(20)
 
   const { data: shopsData } = useQuery<PaginatedResponse<ShopeeShop>>({
     queryKey: ['shopee-shops-all'],
@@ -34,13 +79,14 @@ export default function ShopeeOrderFilesPage() {
     enabled: can('shopee-order-files.view'),
   })
 
-  const { data, isLoading } = useQuery<PaginatedResponse<ShopeeOrderFile>>({
-    queryKey: ['shopee-order-files', search, page, shopName],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<ShopeeOrderFile>>({
+    queryKey: ['shopee-order-files', search, page, shopName, perPage],
     queryFn: () =>
       api.get('/shopee/order-files', {
-        params: { search, page, per_page: 20, shop_name: shopName || undefined },
+        params: { search, page, per_page: perPage, shop_name: shopName || undefined },
       }).then((r) => r.data),
     enabled: can('shopee-order-files.view'),
+    placeholderData: keepPreviousData,
   })
 
   if (!can('shopee-order-files.view')) {
@@ -52,7 +98,6 @@ export default function ShopeeOrderFilesPage() {
     )
   }
 
-  const items = data?.data ?? []
   const shops = shopsData?.data ?? []
 
   return (
@@ -99,86 +144,23 @@ export default function ShopeeOrderFilesPage() {
         )}
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[900px]">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">ID</th>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">ร้านค้า</th>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">Shop ID</th>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">ช่วงวันที่</th>
-                <th className="text-right px-5 py-3 font-medium text-slate-600">จำนวนแถว</th>
-                <th className="text-left px-5 py-3 font-medium text-slate-600">สร้างเมื่อ</th>
-                <th className="px-5 py-3" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {isLoading ? (
-                [...Array(6)].map((_, i) => (
-                  <tr key={i}>
-                    {[...Array(7)].map((_, j) => (
-                      <td key={j} className="px-5 py-4">
-                        <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center text-slate-400">
-                    <FileSpreadsheet className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    ไม่พบไฟล์ออเดอร์
-                  </td>
-                </tr>
-              ) : (
-                items.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-5 py-4 text-xs text-slate-500 text-center">{item.id}</td>
-                    <td className="px-5 py-4">
-                      <p className="font-medium text-slate-800 text-sm">{item.shop_name ?? '—'}</p>
-                    </td>
-                    <td className="px-5 py-4 font-mono text-xs text-slate-600">{item.shop_id ?? '—'}</td>
-                    <td className="px-5 py-4 text-xs font-mono text-slate-600 whitespace-nowrap">
-                      {fmtDate(item.range_from)}
-                      {item.range_from && item.range_to ? ' – ' : ''}
-                      {fmtDate(item.range_to)}
-                    </td>
-                    <td className="px-5 py-4 text-right">
-                      {item.row_count != null ? (
-                        <span className="font-semibold text-slate-700">{fmtNum(item.row_count)}</span>
-                      ) : '—'}
-                    </td>
-                    <td className="px-5 py-4 text-xs text-slate-400 whitespace-nowrap">{fmtDateTime(item.created_at)}</td>
-                    <td className="px-5 py-4">
-                      {item.s3_url && (
-                        <a
-                          href={item.s3_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="p-1.5 text-slate-400 hover:text-orange-500 hover:bg-orange-50 rounded transition-colors inline-flex"
-                          title="ดาวน์โหลดไฟล์"
-                        >
-                          <ExternalLink className="w-4 h-4" />
-                        </a>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<ShopeeOrderFile>
+          rowData={data?.data ?? []}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          getRowId={(p) => String(p.data.id)}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบไฟล์ออเดอร์</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
     </div>
   )

@@ -2,11 +2,14 @@
 
 import api from "@/lib/api";
 import { LineGroupExtractedFile, PaginatedResponse } from "@/lib/types";
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { Search, Lock, FileText, ExternalLink, Info } from "lucide-react";
+import { useQuery, keepPreviousData } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { Search, Lock, ExternalLink, Info } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import clsx from "clsx";
+import type { ColDef, ICellRendererParams } from "ag-grid-community";
+import DataGrid from "@/components/ui/DataGrid";
+import ServerPagination from "@/components/ui/ServerPagination";
 
 const TYPE_COLORS: Record<string, string> = {
   thailand_post: "bg-amber-100 text-amber-700",
@@ -27,19 +30,115 @@ export default function LineExtractedPage() {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(20);
 
-  const { data, isLoading } = useQuery<
+  const { data, isLoading, isFetching } = useQuery<
     PaginatedResponse<LineGroupExtractedFile>
   >({
-    queryKey: ["line-extracted", search, typeFilter, page],
+    queryKey: ["line-extracted", search, typeFilter, page, perPage],
     queryFn: () =>
       api
         .get("/line-extracted", {
-          params: { search, file_type: typeFilter, page, per_page: 20 },
+          params: { search, file_type: typeFilter, page, per_page: perPage },
         })
         .then((r) => r.data),
     enabled: can("line-files.view"),
+    placeholderData: keepPreviousData,
   });
+
+  const columnDefs = useMemo<ColDef<LineGroupExtractedFile>[]>(
+    () => [
+      {
+        field: "id",
+        headerName: "ID",
+        width: 90,
+        cellClass: "text-slate-400 text-xs font-mono",
+      },
+      {
+        field: "file_name",
+        headerName: "ชื่อไฟล์",
+        flex: 1,
+        minWidth: 220,
+        autoHeight: true,
+        tooltipField: "file_name",
+        cellRenderer: ({ data: item }: ICellRendererParams<LineGroupExtractedFile>) =>
+          item ? (
+            <div className="py-2 leading-tight">
+              <p className="font-medium text-slate-800 truncate max-w-50">
+                {item.file_name ?? "—"}
+              </p>
+              {item.file_extension && (
+                <span className="text-xs text-slate-400 font-mono">
+                  .{item.file_extension}
+                </span>
+              )}
+            </div>
+          ) : null,
+      },
+      {
+        field: "file_type",
+        headerName: "ประเภท",
+        width: 150,
+        cellRenderer: ({ data: item }: ICellRendererParams<LineGroupExtractedFile>) =>
+          item ? (
+            item.file_type ? (
+              <span
+                className={clsx(
+                  "px-2.5 py-1 rounded-full text-xs font-medium",
+                  TYPE_COLORS[item.file_type] ?? "bg-slate-100 text-slate-600",
+                )}
+              >
+                {item.file_type}
+              </span>
+            ) : (
+              "—"
+            )
+          ) : null,
+      },
+      {
+        colId: "parent",
+        headerName: "ต้นทาง (Parent)",
+        flex: 1,
+        minWidth: 180,
+        cellClass: "text-slate-500 text-xs",
+        valueGetter: (p) =>
+          p.data
+            ? (p.data.parent_file?.original_file_name ??
+              (p.data.parent_file_id ? `#${p.data.parent_file_id}` : "—"))
+            : null,
+        tooltipValueGetter: (p) => p.value,
+      },
+      {
+        field: "created_at",
+        headerName: "วันที่",
+        width: 150,
+        cellClass: "text-slate-400 text-xs",
+        valueFormatter: (p) => fmtDate(p.value),
+      },
+      {
+        colId: "actions",
+        headerName: "",
+        width: 70,
+        pinned: "right",
+        sortable: false,
+        resizable: false,
+        cellRenderer: ({ data: item }: ICellRendererParams<LineGroupExtractedFile>) =>
+          item?.s3_url ? (
+            <div className="flex items-center h-full">
+              <a
+                href={item.s3_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors inline-flex"
+              >
+                <ExternalLink className="w-4 h-4" />
+              </a>
+            </div>
+          ) : null,
+      },
+    ],
+    [],
+  );
 
   if (!can("line-files.view")) {
     return (
@@ -102,130 +201,25 @@ export default function LineExtractedPage() {
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">
-                ID
-              </th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">
-                ชื่อไฟล์
-              </th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">
-                ประเภท
-              </th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">
-                ต้นทาง (Parent)
-              </th>
-              <th className="text-left px-5 py-3 font-medium text-slate-600">
-                วันที่
-              </th>
-              <th className="px-5 py-3" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {isLoading ? (
-              [...Array(6)].map((_, i) => (
-                <tr key={i}>
-                  {[...Array(6)].map((_, j) => (
-                    <td key={j} className="px-5 py-4">
-                      <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                    </td>
-                  ))}
-                </tr>
-              ))
-            ) : items.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={6}
-                  className="px-5 py-12 text-center text-slate-400"
-                >
-                  <FileText className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  ไม่พบข้อมูล
-                </td>
-              </tr>
-            ) : (
-              items.map((item) => (
-                <tr
-                  key={item.id}
-                  className="hover:bg-slate-50 transition-colors"
-                >
-                  <td className="px-5 py-4 text-slate-400 text-xs font-mono">
-                    {item.id}
-                  </td>
-                  <td className="px-5 py-4">
-                    <p className="font-medium text-slate-800 truncate max-w-[200px]">
-                      {item.file_name ?? "—"}
-                    </p>
-                    {item.file_extension && (
-                      <span className="text-xs text-slate-400 font-mono">
-                        .{item.file_extension}
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-5 py-4">
-                    {item.file_type ? (
-                      <span
-                        className={clsx(
-                          "px-2.5 py-1 rounded-full text-xs font-medium",
-                          TYPE_COLORS[item.file_type] ??
-                            "bg-slate-100 text-slate-600",
-                        )}
-                      >
-                        {item.file_type}
-                      </span>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                  <td className="px-5 py-4 text-slate-500 text-xs truncate max-w-[180px]">
-                    {item.parent_file?.original_file_name ??
-                      (item.parent_file_id ? `#${item.parent_file_id}` : "—")}
-                  </td>
-                  <td className="px-5 py-4 text-slate-400 text-xs">
-                    {fmtDate(item.created_at)}
-                  </td>
-                  <td className="px-5 py-4">
-                    {item.s3_url && (
-                      <a
-                        href={item.s3_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors inline-flex"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                      </a>
-                    )}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>
-              หน้า {data.current_page} จาก {data.last_page}
-            </span>
-            <div className="flex gap-2">
-              <button
-                disabled={page === 1}
-                onClick={() => setPage((p) => p - 1)}
-                className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50"
-              >
-                ก่อนหน้า
-              </button>
-              <button
-                disabled={page === data.last_page}
-                onClick={() => setPage((p) => p + 1)}
-                className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50"
-              >
-                ถัดไป
-              </button>
-            </div>
-          </div>
-        )}
+        <DataGrid<LineGroupExtractedFile>
+          rowData={items}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          getRowId={(p) => String(p.data.id)}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบข้อมูล</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => {
+            setPerPage(n);
+            setPage(1);
+          }}
+        />
       </div>
     </div>
   );

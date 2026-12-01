@@ -2,10 +2,13 @@
 
 import api from '@/lib/api'
 import { ShopeeWalletFile, ShopeeShop, PaginatedResponse } from '@/lib/types'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Lock, FolderOpen, ExternalLink, FileText } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import type { ColDef, ICellRendererParams } from 'ag-grid-community'
+import DataGrid from '@/components/ui/DataGrid'
+import ServerPagination from '@/components/ui/ServerPagination'
 
 function fmtDate(d: string | null) {
   if (!d) return '—'
@@ -17,10 +20,66 @@ function fmtDateTime(d: string | null) {
   return new Date(d).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' })
 }
 
+function DownloadCell({ data }: ICellRendererParams<ShopeeWalletFile>) {
+  if (!data?.s3_url) return <span className="text-slate-300 text-xs">—</span>
+  return (
+    <a
+      href={data.s3_url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex items-center gap-1 text-xs text-orange-600 hover:text-orange-800 font-medium"
+    >
+      <FileText className="w-3.5 h-3.5" />
+      เปิด
+    </a>
+  )
+}
+
+const columnDefs: ColDef<ShopeeWalletFile>[] = [
+  { field: 'id', headerName: 'ID', width: 80, cellClass: 'text-xs text-slate-500 font-mono' },
+  {
+    colId: 'shop',
+    headerName: 'ร้านค้า',
+    pinned: 'left',
+    width: 220,
+    valueGetter: (p) => p.data?.shop_name ?? p.data?.shop_id ?? null,
+    tooltipValueGetter: (p) => p.value,
+    cellClass: 'text-xs font-medium text-slate-700',
+  },
+  {
+    colId: 'range',
+    headerName: 'ช่วงเวลา',
+    width: 200,
+    valueGetter: (p) => p.data?.range_from ?? null,
+    valueFormatter: (p) => (p.data ? `${fmtDate(p.data.range_from)} – ${fmtDate(p.data.range_to)}` : ''),
+    cellClass: 'text-xs text-slate-600',
+  },
+  {
+    field: 'row_count',
+    headerName: 'จำนวนแถว',
+    width: 120,
+    type: 'rightAligned',
+    valueFormatter: (p) => p.value?.toLocaleString('th-TH') ?? '—',
+    cellClass: 'text-xs text-slate-700 font-medium',
+  },
+  { field: 's3_key', headerName: 'S3 Key', width: 250, tooltipField: 's3_key', cellClass: 'text-xs text-slate-500 font-mono' },
+  {
+    colId: 'download',
+    headerName: 'ดาวน์โหลด',
+    width: 110,
+    sortable: false,
+    resizable: false,
+    cellRenderer: DownloadCell,
+    cellClass: 'text-center',
+  },
+  { field: 'created_at', headerName: 'นำเข้าเมื่อ', width: 160, valueFormatter: (p) => fmtDateTime(p.value), cellClass: 'text-xs text-slate-500' },
+]
+
 export default function ShopeeWalletFilesPage() {
   const { can } = useAuth()
   const [page, setPage] = useState(1)
   const [shopName, setShopName] = useState('')
+  const [perPage, setPerPage] = useState(50)
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
 
@@ -30,19 +89,20 @@ export default function ShopeeWalletFilesPage() {
     enabled: can('shopee-wallet-files.view'),
   })
 
-  const { data, isLoading } = useQuery<PaginatedResponse<ShopeeWalletFile>>({
-    queryKey: ['shopee-wallet-files', page, shopName, startDate, endDate],
+  const { data, isLoading, isFetching } = useQuery<PaginatedResponse<ShopeeWalletFile>>({
+    queryKey: ['shopee-wallet-files', page, shopName, startDate, endDate, perPage],
     queryFn: () =>
       api.get('/shopee/wallet-files', {
         params: {
           page,
-          per_page: 50,
+          per_page: perPage,
           shop_name: shopName || undefined,
           start_date: startDate || undefined,
           end_date: endDate || undefined,
         },
       }).then((r) => r.data),
     enabled: can('shopee-wallet-files.view'),
+    placeholderData: keepPreviousData,
   })
 
   if (!can('shopee-wallet-files.view')) {
@@ -54,7 +114,6 @@ export default function ShopeeWalletFilesPage() {
     )
   }
 
-  const items = data?.data ?? []
   const shops = shopsData?.data ?? []
 
   const resetFilters = () => {
@@ -117,86 +176,23 @@ export default function ShopeeWalletFilesPage() {
       </div>
 
       {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[900px]">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ID</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ร้านค้า</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ช่วงเวลา</th>
-                <th className="text-right px-4 py-3 font-medium text-slate-600 whitespace-nowrap">จำนวนแถว</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">S3 Key</th>
-                <th className="text-center px-4 py-3 font-medium text-slate-600 whitespace-nowrap">ดาวน์โหลด</th>
-                <th className="text-left px-4 py-3 font-medium text-slate-600 whitespace-nowrap">นำเข้าเมื่อ</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {isLoading ? (
-                [...Array(6)].map((_, i) => (
-                  <tr key={i}>
-                    {[...Array(7)].map((_, j) => (
-                      <td key={j} className="px-4 py-3">
-                        <div className="h-4 bg-slate-100 rounded animate-pulse" />
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center text-slate-400">
-                    <FolderOpen className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    ไม่พบไฟล์ Wallet
-                  </td>
-                </tr>
-              ) : (
-                items.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-4 py-3 text-xs text-slate-500 font-mono">{item.id}</td>
-                    <td className="px-4 py-3 text-xs font-medium text-slate-700">{item.shop_name ?? item.shop_id ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
-                      {fmtDate(item.range_from)} – {fmtDate(item.range_to)}
-                    </td>
-                    <td className="px-4 py-3 text-right text-xs text-slate-700 font-medium">
-                      {item.row_count?.toLocaleString('th-TH') ?? '—'}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-500 max-w-[250px] truncate font-mono" title={item.s3_key ?? ''}>
-                      {item.s3_key ?? '—'}
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      {item.s3_url ? (
-                        <a
-                          href={item.s3_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs text-orange-600 hover:text-orange-800 font-medium"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          เปิด
-                        </a>
-                      ) : (
-                        <span className="text-slate-300 text-xs">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
-                      {fmtDateTime(item.created_at)}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {data && data.last_page > 1 && (
-          <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
-            <span>หน้า {data.current_page} จาก {data.last_page} (ทั้งหมด {data.total?.toLocaleString('th-TH')} รายการ)</span>
-            <div className="flex gap-2">
-              <button disabled={page === 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ก่อนหน้า</button>
-              <button disabled={page === data.last_page} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 border border-slate-300 rounded-lg disabled:opacity-50 hover:bg-slate-50">ถัดไป</button>
-            </div>
-          </div>
-        )}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <DataGrid<ShopeeWalletFile>
+          rowData={data?.data ?? []}
+          columnDefs={columnDefs}
+          initialLoading={isLoading}
+          loading={isFetching}
+          getRowId={(p) => String(p.data.id)}
+          overlayNoRowsTemplate='<span class="text-slate-400 text-sm">ไม่พบไฟล์ Wallet</span>'
+        />
+        <ServerPagination
+          page={data?.current_page ?? 1}
+          lastPage={data?.last_page ?? 1}
+          total={data?.total ?? 0}
+          perPage={perPage}
+          onPageChange={setPage}
+          onPerPageChange={(n) => { setPerPage(n); setPage(1) }}
+        />
       </div>
 
       <p className="text-xs text-slate-400 flex items-center gap-1">
