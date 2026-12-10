@@ -45,6 +45,9 @@ class ThailandPostAcceptanceController extends Controller
             $query->whereRaw("LEFT(deposit_datetime, 10) <= ?", [$request->date_to]);
         }
 
+        // File-level deposit-date edit (note / who) for the "แก้ไขวันที่แล้ว" marker
+        $query->with('parentFile:id,deposit_date,deposit_date_note,deposit_date_updated_by,deposit_date_updated_at');
+
         $items = $query->orderByDesc('imported_at')->paginate($request->integer('per_page', 20));
 
         return response()->json($items);

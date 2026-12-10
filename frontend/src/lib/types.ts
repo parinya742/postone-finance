@@ -127,7 +127,38 @@ export interface LineGroupFile {
   source_type: string | null
   is_active: boolean
   extracted_files_count?: number
+  // แก้วันที่รับฝากของทั้งไฟล์ (applied to its rows in thailand_post_acceptance)
+  deposit_date: string | null
+  deposit_date_note: string | null
+  deposit_date_updated_by: string | null
+  deposit_date_updated_at: string | null
+  // From the file's rows: parcel count + current deposit-date range (YYYY-MM-DD)
+  parcel_count?: number
+  service_fee_total?: number
+  deposit_date_min?: string | null
+  deposit_date_max?: string | null
 }
+
+/** State of a file's deposit date, before/after one change (audit_logs payload) */
+export interface DepositDateState {
+  deposit_date: string | null
+  note: string | null
+  rows: { parcels: number; date_min: string | null; date_max: string | null; service_fee_total: number }
+}
+
+/** GET /line-files/deposit-date-history — one edit (update) or rollback (reset) of a file's deposit date */
+export interface DepositDateHistoryEntry {
+  id: number
+  user_name: string | null
+  action: 'update_deposit_date' | 'reset_deposit_date'
+  target_id: number
+  target_name: string | null
+  payload: { before: DepositDateState; after: DepositDateState; rows_affected: number; note: string | null } | null
+  created_at: string
+}
+
+/** line_group_files fields eager-loaded on each รายการพัสดุไฟล์บริการ row */
+export type LineGroupFileDepositEdit = Pick<LineGroupFile, 'id' | 'deposit_date' | 'deposit_date_note' | 'deposit_date_updated_by' | 'deposit_date_updated_at'>
 
 export interface ImportResult {
   message: string
@@ -1188,6 +1219,9 @@ export interface ThailandPostAcceptance {
   sender_name: string | null
   file_source_type: string | null
   message_id: string | null
+  /** Date read from the file, set when the file's deposit date was edited (deposit_datetime then holds the new date) */
+  deposit_datetime_original?: string | null
+  parent_file?: LineGroupFileDepositEdit | null
 }
 
 // ── MT / CRC ──────────────────────────────────────────────────────────────────

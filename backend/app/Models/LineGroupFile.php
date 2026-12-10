@@ -14,6 +14,8 @@ class LineGroupFile extends Model
     protected $casts = [
         'created_at' => 'datetime',
         'is_active'  => 'boolean',
+        'deposit_date' => 'date:Y-m-d',
+        'deposit_date_updated_at' => 'datetime',
     ];
 
     public function extractedFiles()
