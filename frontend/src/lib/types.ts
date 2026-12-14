@@ -281,6 +281,12 @@ export interface LineSoJoin {
   Area?: string | null
   Department?: string | null
   MatchSource?: 'Replication' | 'Base เก่า' | null
+  // Where the row comes from (line-so-replication only)
+  parent_file_id?: number | null
+  parent_file_name?: string | null
+  source_file?: string | null
+  last_export_file_id?: number | null
+  export_file_name?: string | null
   // Calculated EMS cost (non-null only when service_name contains EMS)
   ems_calculated_cost: number | null
   dl_calculated_cost: number | null

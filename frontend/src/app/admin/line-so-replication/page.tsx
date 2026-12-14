@@ -4,7 +4,9 @@ import api from '@/lib/api'
 import { LineSoJoin, PaginatedResponse, PostoneAccountType } from '@/lib/types'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
-import { Search, Lock, AlertTriangle, Download, Copy, Check } from 'lucide-react'
+import { Search, Lock, AlertTriangle, Download, Copy, Check, Info, X } from 'lucide-react'
+import Link from 'next/link'
+import SourcesModal, { SourceFileFilter } from '@/components/line-so/SourcesModal'
 import { useAuth } from '@/context/AuthContext'
 import clsx from 'clsx'
 import * as XLSX from 'xlsx'
@@ -264,6 +266,8 @@ function buildExcelRows(items: LineSoJoin[]) {
     return {
       'วันฝากส่ง': fmtDate(item.deposit_datetime),
       'Barcode': item.barcode ?? '',
+      'ไฟล์บริการ': item.source_file ?? item.parent_file_name ?? '',
+      'ไฟล์บริการ ID': item.parent_file_id ?? '',
       'รหัสปลายทาง': item.destination_code ?? '',
       'ชื่อปลายทาง': item.destination_name ?? '',
       'น้ำหนัก(g) Before': item.weight_grams ?? '',
@@ -278,6 +282,7 @@ function buildExcelRows(items: LineSoJoin[]) {
       'แผนกที่ส่ง': item.account_type_name ?? '',
       'แผนก': item.Department ?? '',
       'ชื่อผู้รับ': item.customer_name ?? '', 'สินค้า': item.product_details ?? '',
+      'ไฟล์ Postone': item.export_file_name ?? '',
       'น้ำหนัก (กก.)': excelKg,
       'ค่าขนส่ง': item.dl_calculated_cost ?? item.ems_calculated_cost ?? item.service_fee ?? '',
       'อัตราพื้นที่พิเศษ': hidesSpecialZone(item.service_name) ? '' : (item.special_zone_rate ?? ''), 'Diff': diff,
@@ -371,6 +376,14 @@ function buildColumns(sumCols: Set<string>, toggleSum: (col: string) => void): (
       { field: 'weight_grams', headerName: 'น้ำหนัก(g) Before', width: 130, type: 'rightAligned', valueFormatter: (p) => fmtNum(p.value ?? null, 0), ...sum('weight_grams') },
       { field: 'service_name', headerName: 'บริการ', width: 90, valueFormatter: (p) => fmtText(p.value) },
       { field: 'service_fee', headerName: 'ค่าบริการ Before', width: 130, type: 'rightAligned', valueFormatter: (p) => fmtNum(p.value ?? null), ...sum('service_fee') },
+      {
+        colId: 'source_file', headerName: 'ไฟล์บริการ', width: 170,
+        valueGetter: (p) => p.data?.source_file ?? p.data?.parent_file_name ?? null,
+        tooltipValueGetter: (p) => p.data?.parent_file_id ? `#${p.data.parent_file_id} ${p.data.parent_file_name ?? ''}${p.data.source_file && p.data.source_file !== p.data.parent_file_name ? `\n└ ${p.data.source_file}` : ''}` : null,
+        cellRenderer: (p: { value: string | null; data?: LineSoJoin }) => p.data?.parent_file_id
+          ? <Link href={`/admin/line-files?file_id=${p.data.parent_file_id}`} target="_blank" className="text-xs font-mono text-[#107E3E] hover:underline truncate block">{p.value ?? `#${p.data.parent_file_id}`}</Link>
+          : <span className={MUTED}>—</span>,
+      },
     ]),
 
     // ── GROUP 2: ISCODE (11 cols) ──────────────────────────────────────────────
@@ -416,6 +429,7 @@ function buildColumns(sumCols: Set<string>, toggleSum: (col: string) => void): (
     group('ระบบไปรษณีย์', '#EBF5FE', '#0070F2', '#BDD9F7', [
       { field: 'customer_name', headerName: 'ชื่อผู้รับ', width: 140, valueFormatter: (p) => p.value || '—', cellClass: (p) => (p.value ? '' : MUTED), tooltipField: 'customer_name' },
       { field: 'product_details', headerName: 'สินค้า', width: 160, valueFormatter: (p) => fmtText(p.value), cellClass: 'text-[#6A6D70]', tooltipField: 'product_details' },
+      { field: 'export_file_name', headerName: 'ไฟล์ Postone', width: 170, valueFormatter: (p) => fmtText(p.value), cellClass: 'font-mono text-xs text-[#6A6D70]', tooltipField: 'export_file_name' },
     ]),
 
     // ── GROUP 4: น้ำหนัก + ค่าขนส่ง คำนวณ (2 cols) ──────────────────────────
@@ -501,6 +515,27 @@ export default function LineSoReplicationPage() {
   const [exporting, setExporting] = useState(false)
   const [sumCols, setSumCols]     = useState<Set<string>>(new Set())
   const [sumScope, setSumScope]   = useState<'page' | 'all'>('page')
+  const [fileFilter, setFileFilter] = useState<SourceFileFilter | null>(null)
+  const [showSources, setShowSources] = useState(false)
+
+  // Filters shared by the list, summary, export and "อ้างอิง"
+  const filterParams = {
+    search, date_from: dateFrom || undefined, date_to: dateTo || undefined, no_pi_number: noPiNumber ? 1 : undefined,
+    area: area || undefined, service_type: serviceType || undefined, pi_no: piNo.trim() || undefined,
+    pi_type: piType || undefined, match_source: matchSource || undefined,
+    file_id: fileFilter?.id, source_file: fileFilter?.sub ?? undefined,
+  }
+  const filterLabels = [
+    search && `ค้นหา: ${search}`,
+    piNo.trim() && `PI No: ${piNo.trim()}`,
+    piType && `ประเภท PI: ${piType}`,
+    matchSource && `แหล่งที่พบ: ${({ replication: 'Replication', old: 'Base เก่า', none: 'ไม่พบ' } as Record<string, string>)[matchSource]}`,
+    (dateFrom || dateTo) && `วันฝากส่ง: ${dateFrom || '…'} — ${dateTo || '…'}`,
+    area && `Area: ${area}`,
+    serviceType && `บริการ: ${serviceType}`,
+    noPiNumber && 'ไม่พบ PI No',
+    fileFilter && `ไฟล์: ${fileFilter.sub ?? fileFilter.name ?? `#${fileFilter.id}`}`,
+  ].filter(Boolean) as string[]
 
   const resetPage = () => setPage(1)
 
@@ -512,7 +547,7 @@ export default function LineSoReplicationPage() {
     setExporting(true)
     try {
       const [resMain, resZones, resEms, resDl] = await Promise.all([
-        api.get('/iscode/line-so-replication/export', { params: { search, date_from: dateFrom || undefined, date_to: dateTo || undefined, no_pi_number: noPiNumber ? 1 : undefined, area: area || undefined, service_type: serviceType || undefined, pi_no: piNo.trim() || undefined, pi_type: piType || undefined, match_source: matchSource || undefined } }),
+        api.get('/iscode/line-so-replication/export', { params: filterParams }),
         api.get('/special-postal-zones', { params: { per_page: 9999 } }),
         api.get('/ems-rates'),
         api.get('/domestic-letter-rates'),
@@ -556,9 +591,9 @@ export default function LineSoReplicationPage() {
   // ── Queries ──────────────────────────────────────────────────────────────
 
   const { data, isLoading, isFetching } = useQuery<PaginatedResponse<LineSoJoin>>({
-    queryKey: ['line-so-replication', search, dateFrom, dateTo, noPiNumber, area, serviceType, piNo, piType, matchSource, page, perPage],
+    queryKey: ['line-so-replication', filterParams, page, perPage],
     queryFn: () =>
-      api.get('/iscode/line-so-replication', { params: { search, date_from: dateFrom || undefined, date_to: dateTo || undefined, no_pi_number: noPiNumber ? 1 : undefined, area: area || undefined, service_type: serviceType || undefined, pi_no: piNo.trim() || undefined, pi_type: piType || undefined, match_source: matchSource || undefined, page, per_page: perPage } }).then((r) => r.data),
+      api.get('/iscode/line-so-replication', { params: { ...filterParams, page, per_page: perPage } }).then((r) => r.data),
     enabled: can('line-so.view'),
     placeholderData: keepPreviousData,
   })
@@ -567,9 +602,9 @@ export default function LineSoReplicationPage() {
     weight_grams: number; service_fee: number; special_zone_rate: number
     transport: number; weight_kg: number; diff: number; total_count: number
   }>({
-    queryKey: ['line-so-replication-summary', search, dateFrom, dateTo, noPiNumber, area, serviceType, piNo, piType, matchSource],
+    queryKey: ['line-so-replication-summary', filterParams],
     queryFn: () =>
-      api.get('/iscode/line-so-replication/summary', { params: { search, date_from: dateFrom || undefined, date_to: dateTo || undefined, no_pi_number: noPiNumber ? 1 : undefined, area: area || undefined, service_type: serviceType || undefined, pi_no: piNo.trim() || undefined, pi_type: piType || undefined, match_source: matchSource || undefined } }).then((r) => r.data),
+      api.get('/iscode/line-so-replication/summary', { params: filterParams }).then((r) => r.data),
     enabled: can('line-so.view') && sumCols.size > 0 && sumScope === 'all',
   })
 
@@ -728,15 +763,38 @@ export default function LineSoReplicationPage() {
           <AlertTriangle className="w-4 h-4" />
           ไม่พบ PI No
         </button>
+        {fileFilter && (
+          <span className="flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded bg-[#F5FAF5] border border-[#C8E6C9] text-xs text-[#107E3E] max-w-xs">
+            <span className="truncate" title={fileFilter.sub ?? fileFilter.name ?? ''}>ไฟล์: {fileFilter.sub ?? fileFilter.name ?? `#${fileFilter.id}`}</span>
+            <button onClick={() => { setFileFilter(null); resetPage() }} className="p-0.5 rounded hover:bg-[#C8E6C9]" title="ยกเลิกกรองไฟล์"><X className="w-3.5 h-3.5" /></button>
+          </span>
+        )}
+        <button
+          onClick={() => setShowSources(true)}
+          className="ml-auto flex items-center gap-2 px-4 py-2 bg-white border border-[#0070F2] text-[#0070F2] hover:bg-[#EBF5FF] text-sm font-medium rounded transition-colors"
+          title="ดูว่าข้อมูลที่กรองอยู่มาจากไฟล์ไหน ระบบไหน"
+        >
+          <Info className="w-4 h-4" />
+          อ้างอิง
+        </button>
         <button
           onClick={handleExport}
           disabled={exporting}
-          className="ml-auto flex items-center gap-2 px-4 py-2 bg-[#0070F2] hover:bg-[#0057C2] disabled:opacity-50 text-white text-sm font-medium rounded transition-colors"
+          className="flex items-center gap-2 px-4 py-2 bg-[#0070F2] hover:bg-[#0057C2] disabled:opacity-50 text-white text-sm font-medium rounded transition-colors"
         >
           <Download className="w-4 h-4" />
           {exporting ? 'กำลัง Export...' : 'Export Excel'}
         </button>
       </div>
+
+      {showSources && (
+        <SourcesModal
+          params={filterParams}
+          filterLabels={filterLabels}
+          onPickFile={(f) => { setFileFilter(f); resetPage(); setShowSources(false) }}
+          onClose={() => setShowSources(false)}
+        />
+      )}
 
       {/* Table */}
       <div className="bg-white border border-[#EBEBEB] rounded">
