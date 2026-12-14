@@ -233,6 +233,7 @@ export interface LineSoJoin {
   NumOfItem: number | null
   PINo: string | null
   DINo: string | null
+  DTNo?: string | null
   SoNo: string | null
   PONo: string | null
   CustID: string | null
@@ -285,6 +286,7 @@ export interface SoDocument {
   SourceType: 'SO' | 'OO' | 'IO' | 'Other'
   DINo: string | null
   SINo: string | null
+  DTNo: string | null
   RefPONo: string | null
   CustId: string | null
   CustType: string | null

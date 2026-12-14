@@ -33,6 +33,7 @@ class SoDocumentController extends Controller
             END AS "SourceType",
             sh."DINo",
             sh."SINo",
+            dt."DTNo",
             so."RefPONo",
             so."CustId",
             so."CustType",
@@ -49,11 +50,12 @@ class SoDocumentController extends Controller
         LEFT JOIN "SO_Head" so ON sh."AllSONo" = so."SONo"
         LEFT JOIN "OO_Head" oo ON pi."FromDocNo" = oo."OONo"
         LEFT JOIN "IO_Head" io ON pi."FromDocNo" = io."IONo"
+        LEFT JOIN "DT_Head" dt ON dt."FromDocNo" = io."IONo"
         WHERE so."SONo" IS NOT NULL OR oo."OONo" IS NOT NULL OR io."IONo" IS NOT NULL
         SQL;
 
     private const SEARCH_COLUMNS = [
-        'SONo', 'OONo', 'IONo', 'PINo', 'DINo', 'SINo',
+        'SONo', 'OONo', 'IONo', 'PINo', 'DINo', 'SINo', 'DTNo',
         'RefPONo', 'CustId', 'CustName', 'SaleReptName',
     ];
 

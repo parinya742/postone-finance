@@ -169,12 +169,32 @@ function CopyCell({ value, className }: { value: string | null | undefined; clas
     }
   }
   return (
-    <button onClick={handleClick} title="คลิกเพื่อคัดลอก" className={clsx('group flex items-center gap-1 hover:opacity-80 transition-opacity cursor-pointer', className)}>
+    <button onClick={handleClick} title="คลิกเพื่อคัดลอก" className={clsx('group flex items-center h-full gap-1 hover:opacity-80 transition-opacity cursor-pointer', className)}>
       <span>{value}</span>
       {copied ? <Check className="w-3 h-3 text-green-500 shrink-0" /> : <Copy className="w-3 h-3 opacity-0 group-hover:opacity-40 shrink-0 transition-opacity" />}
     </button>
   )
 }
+
+// ── Date presets ──────────────────────────────────────────────────────────────
+
+const ymd = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+// [from, to] in local time; "3 เดือนย้อนหลัง" = 1st of the month two months ago → today
+function datePreset(key: 'this' | 'last' | '3m'): [string, string] {
+  const now = new Date()
+  const y = now.getFullYear(), m = now.getMonth()
+  if (key === 'this') return [ymd(new Date(y, m, 1)), ymd(new Date(y, m + 1, 0))]
+  if (key === 'last') return [ymd(new Date(y, m - 1, 1)), ymd(new Date(y, m, 0))]
+  return [ymd(new Date(y, m - 2, 1)), ymd(now)]
+}
+
+const DATE_PRESETS = [
+  { key: 'this', label: 'เดือนนี้' },
+  { key: 'last', label: 'เดือนที่แล้ว' },
+  { key: '3m', label: '3 เดือนย้อนหลัง' },
+] as const
 
 // ── Excel helpers ─────────────────────────────────────────────────────────────
 
@@ -251,7 +271,7 @@ function buildExcelRows(items: LineSoJoin[]) {
       'ค่าบริการ Before': item.service_fee ?? '',
       'PI No': item.PINo ? item.PINo : (item.account_type_name ? `ไม่พบ (${item.account_type_name})` : 'ไม่พบ'),
       'แหล่งที่พบ': item.MatchSource ?? 'ไม่พบ',
-      'DI No': item.DINo ?? '', 'PO No': item.PONo ?? '',
+      'DI No': item.DINo ?? '', 'DT No': item.DTNo ?? '', 'PO No': item.PONo ?? '',
       'รหัสลูกค้า': item.CustID ?? '', 'ชื่อลูกค้า': item.CustName ?? '',
       'รหัสเซลล์': item.FieldSaleID ?? '', 'ชื่อเซลล์': item.FieldSaleName ?? '',
       'Doc Remark': item.DocRemark ?? '', 'Area': item.Area ?? '',
@@ -376,6 +396,10 @@ function buildColumns(sumCols: Set<string>, toggleSum: (col: string) => void): (
       },
       {
         field: 'DINo', headerName: 'DI No', width: 120,
+        cellRenderer: (p: { value: string | null }) => <CopyCell value={p.value} className="font-mono text-[#6A6D70] text-xs" />,
+      },
+      {
+        field: 'DTNo', headerName: 'DT No', width: 120,
         cellRenderer: (p: { value: string | null }) => <CopyCell value={p.value} className="font-mono text-[#6A6D70] text-xs" />,
       },
       { field: 'PONo', headerName: 'PO No', width: 100, valueFormatter: (p) => fmtText(p.value), cellClass: 'font-mono' },
@@ -655,6 +679,28 @@ export default function LineSoReplicationPage() {
           <input type="date" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); resetPage() }} className="border border-[#89919A] rounded px-3 py-2 text-sm text-[#32363A] focus:outline-none focus:border-[#0070F2] focus:ring-1 focus:ring-[#0070F2]" />
           <span className="text-[#6A6D70] text-sm">—</span>
           <input type="date" value={dateTo} onChange={(e) => { setDateTo(e.target.value); resetPage() }} className="border border-[#89919A] rounded px-3 py-2 text-sm text-[#32363A] focus:outline-none focus:border-[#0070F2] focus:ring-1 focus:ring-[#0070F2]" />
+          <div className="flex rounded border border-[#89919A] overflow-hidden">
+            {DATE_PRESETS.map(({ key, label }, i) => {
+              const [from, to] = datePreset(key)
+              const active = dateFrom === from && dateTo === to
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    if (active) { setDateFrom(''); setDateTo('') } else { setDateFrom(from); setDateTo(to) }
+                    resetPage()
+                  }}
+                  title={active ? 'คลิกอีกครั้งเพื่อยกเลิก' : `${from} — ${to}`}
+                  className={clsx('px-3 py-2 text-sm whitespace-nowrap transition-colors',
+                    i > 0 && 'border-l border-[#89919A]',
+                    active ? 'bg-[#0070F2] text-white' : 'bg-white text-[#32363A] hover:bg-[#EBF5FF]')}
+                >
+                  {label}
+                </button>
+              )
+            })}
+          </div>
         </div>
         <AreaCombobox
           value={area}
