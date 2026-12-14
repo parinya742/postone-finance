@@ -42,6 +42,7 @@ const columnDefs: ColDef<SoDocument>[] = [
   { field: 'PIStatus', width: 100 },
   { field: 'DINo', width: 140, cellClass: mono },
   { field: 'SINo', width: 140, cellClass: mono },
+  { field: 'DTNo', width: 140, cellClass: mono },
   { field: 'RefPONo', width: 140 },
   { field: 'CustId', width: 110 },
   { field: 'CustType', width: 100 },
@@ -100,7 +101,7 @@ export default function SoDocumentsPage() {
           <input
             value={search}
             onChange={(e) => { setSearch(e.target.value); setPage(1) }}
-            placeholder="SONo, OONo, IONo, PINo, DINo, CustName..."
+            placeholder="SONo, OONo, IONo, PINo, DINo, DTNo, CustName..."
             className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
         </div>

@@ -169,7 +169,7 @@ function CopyCell({ value, className }: { value: string | null | undefined; clas
     }
   }
   return (
-    <button onClick={handleClick} title="คลิกเพื่อคัดลอก" className={clsx('group flex items-center gap-1 hover:opacity-80 transition-opacity cursor-pointer', className)}>
+    <button onClick={handleClick} title="คลิกเพื่อคัดลอก" className={clsx('group flex items-center h-full gap-1 hover:opacity-80 transition-opacity cursor-pointer', className)}>
       <span>{value}</span>
       {copied ? <Check className="w-3 h-3 text-green-500 shrink-0" /> : <Copy className="w-3 h-3 opacity-0 group-hover:opacity-40 shrink-0 transition-opacity" />}
     </button>

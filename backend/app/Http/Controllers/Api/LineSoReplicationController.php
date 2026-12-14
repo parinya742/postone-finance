@@ -25,6 +25,14 @@ class LineSoReplicationController extends Controller
         '777-7003s'  => 'CEO เบิกสินค้าตัวอย่าง',
     ];
 
+    // Area MT: แผนก (Cust_Master name) containing keyword → abbreviation
+    private const MT_DEPARTMENT_ABBR = [
+        'ดูโฮม'            => 'DH',
+        'ซีอาร์ซี'          => 'CRC',
+        'โฮม โปรดักส์'      => 'Homepro',
+        'สยามโกลบอลเฮ้าส์'  => 'GBH',
+    ];
+
     private const PREFIX_AREA_MAP = [
         '70' => 'BKK', 
         '80' => 'UPC', 
@@ -49,6 +57,7 @@ class LineSoReplicationController extends Controller
             COALESCE(sh."DINo",         oo."DINo")                            AS dino,
             sh."SINo"                                                         AS sino,
             sh."SHNo"                                                         AS shno,
+            dt."DTNo"                                                         AS dtno,
             COALESCE(so."RefPONo",      oo."OnlineDocNo",  io."RefPONo")      AS pono,
             COALESCE(so."CustId",       oo."CustId",       io."CustId")       AS custid,
             COALESCE(so."CustName",     oo."CustName",     io."CustName")     AS custname,
@@ -64,6 +73,7 @@ class LineSoReplicationController extends Controller
         LEFT JOIN "SO_Head" so ON sh."AllSONo" = so."SONo"
         LEFT JOIN "OO_Head" oo ON pi."FromDocNo" = oo."OONo"
         LEFT JOIN "IO_Head" io ON pi."FromDocNo" = io."IONo"
+        LEFT JOIN "DT_Head" dt ON dt."FromDocNo" = io."IONo"
         WHERE so."SONo" IS NOT NULL OR oo."OONo" IS NOT NULL OR io."IONo" IS NOT NULL
         SQL;
 
@@ -74,7 +84,7 @@ class LineSoReplicationController extends Controller
     private const PDOC_SQL = <<<'SQL'
         CASE WHEN ps.pi_number IS NULL AND ps.fi_number IS NULL
              THEN regexp_replace(
-                    substring(upper(ps.product_details) from '\m((PISO|PIOO|PIIO|PPIO|DI|SI|SH|SO|OO|IO)-[0-9]+)'),
+                    substring(upper(ps.product_details) from '\m((PISO|PIOO|PIIO|PPIO|DI|DT|SI|SH|SO|OO|IO)-[0-9]+)'),
                     '^PPIO-', 'PIIO-')
         END
         SQL;
@@ -117,16 +127,16 @@ class LineSoReplicationController extends Controller
             } elseif (str_starts_with($doc, 'DI-')) {
                 $map[$doc] = [$doc, null, $doc];
             } else {
-                $lookup[] = $doc; // SO / OO / IO / SI / SH
+                $lookup[] = $doc; // SO / OO / IO / SI / SH / DT
             }
         }
 
         if ($lookup) {
             $rows = $this->soHead()
-                ->where(fn ($q) => $q->whereIn('sono', $lookup)->orWhereIn('sino', $lookup)->orWhereIn('shno', $lookup))
-                ->get(['sono', 'sino', 'shno', 'pino', 'dino']);
+                ->where(fn ($q) => $q->whereIn('sono', $lookup)->orWhereIn('sino', $lookup)->orWhereIn('shno', $lookup)->orWhereIn('dtno', $lookup))
+                ->get(['sono', 'sino', 'shno', 'dtno', 'pino', 'dino']);
             foreach ($rows as $row) {
-                foreach ([$row->sono, $row->sino, $row->shno] as $doc) {
+                foreach ([$row->sono, $row->sino, $row->shno, $row->dtno] as $doc) {
                     if ($doc && in_array($doc, $lookup, true) && !isset($map[$doc])) {
                         $map[$doc] = [$doc, $row->pino, $row->dino];
                     }
@@ -142,10 +152,10 @@ class LineSoReplicationController extends Controller
     private const ROW_KEYS_SQL = <<<'SQL'
         (string_to_array(regexp_replace(concat_ws(',', ps.pi_number, ps.fi_number, ps.so_number, ps.di_number), '\s+', '', 'g'), ',')
          || ARRAY(SELECT regexp_replace(upper(x[1]), '^PPIO-', 'PIIO-')
-                  FROM regexp_matches(COALESCE(ps.product_details, ''), '\m((PISO|PIOO|PIIO|PPIO|PI|FI|DI|SI|SH|SO|OO|IO)-[0-9]+)', 'gi') AS x))
+                  FROM regexp_matches(COALESCE(ps.product_details, ''), '\m((PISO|PIOO|PIIO|PPIO|PI|FI|DI|DT|SI|SH|SO|OO|IO)-[0-9]+)', 'gi') AS x))
         SQL;
 
-    private const DOC_NO_REGEX = '/\b(?:PI(?:SO|OO|IO)?|PPIO|FI|DI|SI|SH|SO|OO|IO)-\d+/i';
+    private const DOC_NO_REGEX = '/\b(?:PI(?:SO|OO|IO)?|PPIO|FI|DI|DT|SI|SH|SO|OO|IO)-\d+/i';
 
     /** All document numbers of one shipment row (same set as KEYS_SQL, plus every doc in product_details). */
     private function rowKeys($item): array
@@ -280,7 +290,7 @@ class LineSoReplicationController extends Controller
             ->flatMap(fn ($r) => $this->rowKeys($r))
             ->unique()->values()->all();
 
-        $repKeys = $this->existingKeys($this->soHead(), $keys, ['pino', 'dino', 'sono', 'sino', 'shno']);
+        $repKeys = $this->existingKeys($this->soHead(), $keys, ['pino', 'dino', 'sono', 'sino', 'shno', 'dtno']);
         $oldKeys = [];
         if ($source !== 'replication') {
             $rest = array_flip(array_diff($keys, $repKeys));
@@ -904,7 +914,7 @@ class LineSoReplicationController extends Controller
 
     private function mergeSoHeadData($items)
     {
-        $selectCols = ['sodate', 'sono', 'pino', 'dino', 'pono', 'custid', 'custname', 'numofitem', 'fieldsaleid', 'fieldsalename', 'createby', 'createbyname', 'docremark', 'accremark'];
+        $selectCols = ['sodate', 'sono', 'pino', 'dino', 'dtno', 'pono', 'custid', 'custname', 'numofitem', 'fieldsaleid', 'fieldsalename', 'createby', 'createbyname', 'docremark', 'accremark'];
 
         // Step 3a: Fetch by pi_number / fi_number → pino / dino (split comma-separated values)
         $piNos = collect($items)
@@ -961,7 +971,7 @@ class LineSoReplicationController extends Controller
         // Step 3d: Fallback — document numbers written in product_details
         // (e.g. "SI-261100292 สินค้า 6 รายการ", "PIIO-261100519") when pi/so/di columns are empty
         $extractDocNos = function ($item): array {
-            preg_match_all('/\b(?:PI(?:SO|OO|IO)|PPIO|DI|SI|SH|SO|OO|IO)-\d+/i', $item->product_details ?? '', $m);
+            preg_match_all('/\b(?:PI(?:SO|OO|IO)|PPIO|DI|DT|SI|SH|SO|OO|IO)-\d+/i', $item->product_details ?? '', $m);
             return array_values(array_unique(array_map(
                 fn ($n) => preg_replace('/^PPIO-/', 'PIIO-', strtoupper($n)), // PPIO- is a typo of PIIO-
                 $m[0]
@@ -977,9 +987,10 @@ class LineSoReplicationController extends Controller
                     ->orWhereIn('dino', $docNos)
                     ->orWhereIn('sino', $docNos)
                     ->orWhereIn('sono', $docNos)
-                    ->orWhereIn('shno', $docNos))
+                    ->orWhereIn('shno', $docNos)
+                    ->orWhereIn('dtno', $docNos))
                 ->get();
-            foreach (['pino', 'dino', 'sino', 'sono', 'shno'] as $col) {
+            foreach (['pino', 'dino', 'sino', 'sono', 'shno', 'dtno'] as $col) {
                 foreach ($found as $row) {
                     if ($row->$col && !$soHeadByDocNo->has($row->$col)) {
                         $soHeadByDocNo->put($row->$col, $row);
@@ -1008,7 +1019,7 @@ class LineSoReplicationController extends Controller
             ->filter(fn ($item, $i) => !$repMatch[$i])
             ->flatMap(fn ($item) => $this->rowKeys($item))
             ->unique()->values()->all();
-        $oldByKey = $this->oldBaseByKey($oldKeys, $selectCols);
+        $oldByKey = $this->oldBaseByKey($oldKeys, array_values(array_diff($selectCols, ['dtno']))); // ct_so_head has no dtno
 
         // Step 4: Merge ISCODE data into each row
         $rows = collect($items)->values()->map(function ($item, $i) use ($repMatch, $oldByKey) {
@@ -1061,6 +1072,7 @@ class LineSoReplicationController extends Controller
                 'SoNo'          => $so?->sono,
                 'PINo'          => $so?->pino,
                 'DINo'          => $so?->dino,
+                'DTNo'          => $so?->dtno,
                 'PONo'          => $so?->pono,
                 'CustID'        => $so?->custid,
                 'CustName'      => $so?->custname,
@@ -1076,21 +1088,45 @@ class LineSoReplicationController extends Controller
             ]);
         });
 
-        // Step 5: แผนก — default = แผนกที่ส่ง (account type); Area MT → Cust_Master.CustGroupId of CustId
+        // Step 5: แผนก — default = แผนกที่ส่ง (account type); Area MT → Cust_Master.CustGroupId of CustId,
+        // then that group code resolved as a CustId → its CustName (falls back to the code if not found)
         $mtCustIds = $rows->where('Area', 'MT')->pluck('CustID')->filter()->unique()->values()->all();
 
         $custGroupById = collect();
+        $groupNameById = collect();
         if (!empty($mtCustIds)) {
             $custGroupById = DB::connection('replication')
                 ->table('Cust_Master')
                 ->whereIn('CustId', $mtCustIds)
                 ->pluck('CustGroupId', 'CustId');
+
+            $groupIds = $custGroupById->filter()->unique()->values()->all();
+            if (!empty($groupIds)) {
+                $groupNameById = DB::connection('replication')
+                    ->table('Cust_Master')
+                    ->whereIn('CustId', $groupIds)
+                    ->pluck('CustName', 'CustId');
+            }
         }
 
-        return $rows->map(function ($row) use ($custGroupById) {
-            $row['Department'] = $row['Area'] === 'MT'
-                ? ($custGroupById->get($row['CustID']) ?? $row['account_type_name'] ?? null)
-                : ($row['account_type_name'] ?? null);
+        return $rows->map(function ($row) use ($custGroupById, $groupNameById) {
+            if ($row['Area'] === 'MT') {
+                $groupId = $custGroupById->get($row['CustID']);
+                $groupName = $groupId ? trim((string) $groupNameById->get($groupId)) : '';
+                $dept = ($groupName !== '' ? $groupName : $groupId)
+                    ?? $row['account_type_name'] ?? null;
+                if ($dept !== null) {
+                    foreach (self::MT_DEPARTMENT_ABBR as $keyword => $abbr) {
+                        if (mb_strpos($dept, $keyword) !== false) {
+                            $dept = $abbr;
+                            break;
+                        }
+                    }
+                }
+                $row['Department'] = $dept;
+            } else {
+                $row['Department'] = $row['account_type_name'] ?? null;
+            }
             return $row;
         })->values();
     }
