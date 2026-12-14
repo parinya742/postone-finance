@@ -42,6 +42,7 @@ const pageTitles: Record<string, string> = {
   '/admin/line-extracted': 'รายการคัดแยกไฟล์บริการ',
   '/admin/line-media': 'รายการสื่อ LINE (Media)',
   '/admin/thaipost': 'รายการพัสดุไฟล์บริการ',
+  '/admin/line-files/deposit-date-history': 'ประวัติการแก้วันที่รับฝาก',
   '/admin/shipment-acceptance': 'เปรียบเทียบข้อมูลไปรษณีย์',
 
   '/admin/so-head': 'ข้อมูล SO (Base เก่า)',

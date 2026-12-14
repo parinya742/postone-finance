@@ -3,8 +3,9 @@
 import api from "@/lib/api";
 import { ThailandPostAcceptance, PaginatedResponse } from "@/lib/types";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
-import { useState } from "react";
-import { Search, Lock, Info, Download } from "lucide-react";
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import { Search, Lock, Info, Download, ExternalLink, Pencil } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import clsx from "clsx";
 import * as XLSX from "xlsx";
@@ -53,16 +54,58 @@ type Row = ThailandPostAcceptance;
 
 const mono = "font-mono text-xs";
 
-/** Static column set — no per-render values are read, so it lives at module level. */
-const columnDefs: ColDef<Row>[] = [
+/** parent_file_id → link to its source file on รายการไฟล์บริการ (only for users who can open that page). */
+function parentFileColumn(canOpenFile: boolean): ColDef<Row> {
+  return {
+    field: "parent_file_id",
+    headerName: "parent_file_id",
+    width: 130,
+    cellClass: "text-xs",
+    cellRenderer: ({ value }: ICellRendererParams<Row, number | null>) =>
+      value == null ? (
+        <span className="text-slate-300">—</span>
+      ) : canOpenFile ? (
+        <Link
+          href={`/admin/line-files?file_id=${value}`}
+          title="เปิดไฟล์ต้นทาง"
+          className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 hover:underline font-mono"
+        >
+          {value}
+          <ExternalLink className="w-3 h-3" />
+        </Link>
+      ) : (
+        <span className="text-slate-400 font-mono">{value}</span>
+      ),
+  };
+}
+
+function buildColumnDefs(canOpenFile: boolean): ColDef<Row>[] {
+  return [
   { field: "barcode", headerName: "Barcode", width: 150, cellClass: `${mono} text-blue-700` },
   { field: "tr_number", headerName: "หมายเลข TR", width: 140, cellClass: `${mono} text-slate-600` },
   {
     field: "deposit_datetime",
     headerName: "วันเวลาที่รับฝาก",
-    width: 150,
+    width: 160,
     cellClass: "text-xs text-slate-500",
     valueFormatter: (p) => fmtDate(p.value),
+    // Date edited on รายการไฟล์บริการ → amber + ✎, tooltip shows the file's original date and the note
+    cellRenderer: ({ data, valueFormatted }: ICellRendererParams<Row>) => {
+      const original = data?.deposit_datetime_original;
+      if (!original || original === data?.deposit_datetime) return valueFormatted;
+      const pf = data?.parent_file;
+      const tip = [
+        `แก้วันที่จากไฟล์บริการ · เดิม ${fmtDate(original)}`,
+        pf?.deposit_date_note ? `หมายเหตุ: ${pf.deposit_date_note}` : null,
+        pf?.deposit_date_updated_by ? `โดย ${pf.deposit_date_updated_by}` : null,
+      ].filter(Boolean).join("\n");
+      return (
+        <span title={tip} className="inline-flex items-center gap-1 text-amber-700 font-medium">
+          {valueFormatted}
+          <Pencil className="w-3 h-3" />
+        </span>
+      );
+    },
   },
   { field: "sender_name", headerName: "ผู้ฝากส่ง", width: 160, cellClass: "text-xs text-slate-700", tooltipField: "sender_name" },
   { field: "recipient_name", headerName: "ผู้รับ", width: 160, cellClass: "text-xs text-slate-700", tooltipField: "recipient_name" },
@@ -122,7 +165,7 @@ const columnDefs: ColDef<Row>[] = [
         "—"
       ),
   },
-  { field: "parent_file_id", headerName: "parent_file_id", width: 130, cellClass: "text-slate-400 text-xs" },
+  parentFileColumn(canOpenFile),
   { field: "extracted_file_id", headerName: "extracted_file_id", width: 140, cellClass: "text-slate-400 text-xs" },
   {
     field: "imported_at",
@@ -131,7 +174,8 @@ const columnDefs: ColDef<Row>[] = [
     cellClass: "text-slate-400 text-xs",
     valueFormatter: (p) => fmtDate(p.value),
   },
-];
+  ];
+}
 
 export default function ThaipostPage() {
   const { can } = useAuth();
@@ -142,6 +186,8 @@ export default function ThaipostPage() {
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(20);
   const [exporting, setExporting] = useState(false);
+  const canOpenFile = can("line-files.view");
+  const columnDefs = useMemo(() => buildColumnDefs(canOpenFile), [canOpenFile]);
 
   const resetPage = () => setPage(1);
 

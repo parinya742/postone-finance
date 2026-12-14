@@ -136,6 +136,7 @@ Route::middleware('auth:sanctum')->group(function () {
     // === LINE Group Files ===
     Route::middleware('permission:line-files.view')->group(function () {
         Route::get('/line-files', [LineGroupFileController::class, 'index']);
+        Route::get('/line-files/deposit-date-history', [LineGroupFileController::class, 'depositDateHistory']);
         Route::get('/line-extracted', [LineGroupExtractedFileController::class, 'index']);
         Route::get('/line-files/re-extract', [ThaipostImportController::class, 'previewByDateRange']);
         Route::get('/line-files/{fileId}/notes', [\App\Http\Controllers\Api\LineGroupFileNoteController::class, 'index']);
@@ -149,6 +150,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::middleware('permission:line-files.edit')->group(function () {
         Route::put('/line-files/notes/{id}', [\App\Http\Controllers\Api\LineGroupFileNoteController::class, 'update']);
         Route::patch('/line-files/{id}/toggle-active', [LineGroupFileController::class, 'toggleActive']);
+        Route::put('/line-files/{id}/deposit-date', [LineGroupFileController::class, 'updateDepositDate']);
+        Route::delete('/line-files/{id}/deposit-date', [LineGroupFileController::class, 'resetDepositDate']);
     });
     Route::middleware('permission:line-files.delete')->group(function () {
         Route::delete('/line-files/notes/{id}', [\App\Http\Controllers\Api\LineGroupFileNoteController::class, 'destroy']);

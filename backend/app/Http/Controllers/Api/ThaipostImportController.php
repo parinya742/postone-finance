@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\LineGroupFile;
 use App\Models\LineGroupExtractedFile;
 use App\Models\ThailandPostAcceptance;
+use App\Services\DepositDateOverride;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -579,6 +580,7 @@ class ThaipostImportController extends Controller
                 'seq_no'           => (int) $seqVal,
                 'tr_number'        => $this->val($row[self::TP_COL['tr_number']] ?? null),
                 'deposit_datetime' => $this->parseDateTime($row[self::TP_COL['deposit_datetime']] ?? null),
+                'deposit_datetime_original' => null, // file's date is fresh again; DepositDateOverride re-applies the file's override below
                 'barcode'          => $barcode,
                 'recipient_name'   => $this->val($row[self::TP_COL['recipient_name']] ?? null),
                 'destination'      => $this->val($row[self::TP_COL['destination']] ?? null),
@@ -608,6 +610,9 @@ class ThaipostImportController extends Controller
                 $errors[] = "แถว {$rowIdx}: " . $e->getMessage();
             }
         }
+
+        // Re-import wrote the file's own date back: keep the date set on รายการไฟล์บริการ
+        DepositDateOverride::apply($lineFile);
 
         return [
             'success'  => true,
@@ -791,6 +796,9 @@ class ThaipostImportController extends Controller
                 $skipped++;
                 continue;
             }
+            if (array_key_exists('deposit_datetime', $data)) {
+                $data['deposit_datetime_original'] = null; // fresh from the file; override re-applied after the loop
+            }
 
             try {
                 $exists = ThailandPostAcceptance::where('barcode', $data['barcode'])->exists();
@@ -811,6 +819,9 @@ class ThaipostImportController extends Controller
                 $errors[] = 'แถว ' . ($rowIndex + 1) . ': ' . $e->getMessage();
             }
         }
+
+        // Re-import wrote the file's own date back: keep the date set on รายการไฟล์บริการ
+        DepositDateOverride::apply($lineFile);
 
         return [
             'success'  => true,

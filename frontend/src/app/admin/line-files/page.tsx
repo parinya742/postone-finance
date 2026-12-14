@@ -3,7 +3,8 @@
 import api from "@/lib/api";
 import { LineGroupFile, LineGroupFileNote, PaginatedResponse, ImportResult, ReExtractResult } from "@/lib/types";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState, useRef, useEffect } from "react";
+import { Suspense, useState, useRef, useEffect } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Search,
   Lock,
@@ -24,9 +25,13 @@ import {
   ToggleLeft,
   ToggleRight,
   RefreshCw,
+  History,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import clsx from "clsx";
+import Link from "next/link";
+import DepositDateModal from "@/components/line-files/DepositDateModal";
+import { fmtDayRange } from "@/components/line-files/depositDate";
 
 const EXT_COLORS: Record<string, string> = {
   zip: "bg-yellow-100 text-yellow-700",
@@ -1203,9 +1208,22 @@ function NotePanel({ fileId, canEdit, canDelete }: { fileId: number; canEdit: bo
 
 // ---- Page ----
 
+// useSearchParams needs a Suspense boundary (same pattern as lazada/promotion)
 export default function LineFilesPage() {
+  return (
+    <Suspense>
+      <LineFilesContent />
+    </Suspense>
+  );
+}
+
+function LineFilesContent() {
   const { can } = useAuth();
   const qc = useQueryClient();
+  const router = useRouter();
+  // ?file_id=123 — opened from รายการพัสดุไฟล์บริการ (parent_file_id link): show only that file
+  const fileIdParam = useSearchParams().get("file_id");
+  const fileId = fileIdParam && /^\d+$/.test(fileIdParam) ? fileIdParam : null;
   const [search, setSearch] = useState("");
   const [extFilter, setExtFilter] = useState("");
   const [activeFilter, setActiveFilter] = useState("");
@@ -1214,13 +1232,14 @@ export default function LineFilesPage() {
   const [showReExtract, setShowReExtract] = useState(false);
   const [expandedNoteFileId, setExpandedNoteFileId] = useState<number | null>(null);
   const [togglingId, setTogglingId] = useState<number | null>(null);
+  const [editingDateFile, setEditingDateFile] = useState<LineGroupFile | null>(null);
 
   const { data, isLoading } = useQuery<PaginatedResponse<LineGroupFile>>({
-    queryKey: ["line-files", search, extFilter, activeFilter, page],
+    queryKey: ["line-files", fileId, search, extFilter, activeFilter, page],
     queryFn: () =>
       api
         .get("/line-files", {
-          params: { search, extension: extFilter, is_active: activeFilter || undefined, page, per_page: 20 },
+          params: { id: fileId ?? undefined, search, extension: extFilter, is_active: activeFilter || undefined, page, per_page: 20 },
         })
         .then((r) => r.data),
     enabled: can("line-files.view"),
@@ -1265,6 +1284,14 @@ export default function LineFilesPage() {
             ทั้งหมด {data?.total ?? 0} ไฟล์
           </p>
         </div>
+        <div className="flex items-center gap-2">
+          <Link
+            href="/admin/line-files/deposit-date-history"
+            className="flex items-center gap-2 px-4 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-lg transition-colors"
+          >
+            <History className="w-4 h-4" />
+            ประวัติแก้วันที่รับฝาก
+          </Link>
         {can("line-files.create") && (
           <div className="flex items-center gap-2">
             <button
@@ -1283,6 +1310,7 @@ export default function LineFilesPage() {
             </button>
           </div>
         )}
+        </div>
       </div>
 
       <div className="flex gap-3">
@@ -1325,6 +1353,18 @@ export default function LineFilesPage() {
           <option value="true">ใช้งาน</option>
           <option value="false">ไม่ใช้งาน</option>
         </select>
+        {fileId && (
+          <span className="inline-flex items-center gap-2 px-3 py-2 bg-blue-50 border border-blue-200 text-blue-700 rounded-lg text-sm">
+            เฉพาะไฟล์ ID {fileId}
+            <button
+              onClick={() => { router.replace("/admin/line-files"); setPage(1); }}
+              title="แสดงทุกไฟล์"
+              className="text-blue-500 hover:text-red-600"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </span>
+        )}
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
@@ -1352,6 +1392,9 @@ export default function LineFilesPage() {
               <th className="text-left px-5 py-3 font-medium text-slate-600">
                 วันที่
               </th>
+              <th className="text-left px-5 py-3 font-medium text-slate-600">
+                วันที่รับฝาก
+              </th>
               <th className="text-center px-5 py-3 font-medium text-slate-600">
                 สถานะ
               </th>
@@ -1365,7 +1408,7 @@ export default function LineFilesPage() {
             {isLoading ? (
               [...Array(6)].map((_, i) => (
                 <tr key={i}>
-                  {[...Array(10)].map((_, j) => (
+                  {[...Array(11)].map((_, j) => (
                     <td key={j} className="px-5 py-4">
                       <div className="h-4 bg-slate-100 rounded animate-pulse" />
                     </td>
@@ -1375,7 +1418,7 @@ export default function LineFilesPage() {
             ) : items.length === 0 ? (
               <tr>
                 <td
-                  colSpan={10}
+                  colSpan={11}
                   className="px-5 py-12 text-center text-slate-400"
                 >
                   <FileArchive className="w-8 h-8 mx-auto mb-2 opacity-40" />
@@ -1388,7 +1431,10 @@ export default function LineFilesPage() {
                 return [
                   <tr
                     key={item.id}
-                    className={clsx("transition-colors", isExpanded ? "bg-blue-50/40" : "hover:bg-slate-50")}
+                    className={clsx(
+                      "transition-colors",
+                      isExpanded ? "bg-blue-50/40" : String(item.id) === fileId ? "bg-amber-50" : "hover:bg-slate-50",
+                    )}
                   >
                     <td className="px-5 py-4 text-slate-400 text-xs font-mono">
                       {item.id}
@@ -1449,6 +1495,30 @@ export default function LineFilesPage() {
                     </td>
                     <td className="px-5 py-4 text-slate-400 text-xs">
                       {fmtDate(item.created_at)}
+                    </td>
+                    <td className="px-5 py-4 text-xs">
+                      <div className="flex items-center gap-1.5">
+                        <span className={item.deposit_date ? "text-amber-700 font-medium" : "text-slate-600"}>
+                          {fmtDayRange(item.deposit_date_min, item.deposit_date_max)}
+                        </span>
+                        {can("line-files.edit") && (item.parcel_count ?? 0) > 0 && (
+                          <button
+                            onClick={() => setEditingDateFile(item)}
+                            title="แก้วันที่รับฝาก"
+                            className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      {item.deposit_date && (
+                        <p
+                          className="mt-0.5 text-[10px] text-amber-600 truncate max-w-45"
+                          title={`แก้โดย ${item.deposit_date_updated_by ?? "—"}${item.deposit_date_note ? ` · ${item.deposit_date_note}` : ""}`}
+                        >
+                          แก้ไขแล้ว{item.deposit_date_note ? ` · ${item.deposit_date_note}` : ""}
+                        </p>
+                      )}
                     </td>
                     <td className="px-5 py-4 text-center">
                       {can("line-files.edit") ? (
@@ -1511,7 +1581,7 @@ export default function LineFilesPage() {
                   </tr>,
                   isExpanded && (
                     <tr key={`note-${item.id}`} className="bg-slate-50/70 border-b border-slate-100">
-                      <td colSpan={9} className="p-0">
+                      <td colSpan={11} className="p-0">
                         <NotePanel
                           fileId={item.id}
                           canEdit={can("line-files.create")}
@@ -1553,6 +1623,7 @@ export default function LineFilesPage() {
 
       {showImport && <ImportModal onClose={() => setShowImport(false)} />}
       {showReExtract && <ReExtractModal onClose={() => setShowReExtract(false)} />}
+      {editingDateFile && <DepositDateModal file={editingDateFile} onClose={() => setEditingDateFile(null)} />}
     </div>
   );
 }
