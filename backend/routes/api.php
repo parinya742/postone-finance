@@ -197,6 +197,7 @@ Route::middleware('auth:sanctum')->group(function () {
         // Same report, ISCODE data from the replication database
         Route::get('/iscode/line-so-replication', [LineSoReplicationController::class, 'index']);
         Route::get('/iscode/line-so-replication/summary', [LineSoReplicationController::class, 'summary']);
+        Route::get('/iscode/line-so-replication/sources', [LineSoReplicationController::class, 'sources']);
         Route::get('/iscode/line-so-replication/export', [LineSoReplicationController::class, 'export']);
         Route::get('/iscode/line-so-replication/field-sale-areas', [LineSoReplicationController::class, 'fieldSaleAreas']);
     });

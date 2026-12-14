@@ -282,17 +282,14 @@ class LineSoReplicationController extends Controller
      * Filter by where the row's documents are found: replication | old | none.
      * Uses the same document numbers as rowKeys() so the filter agrees with the "แหล่งที่พบ" column.
      */
-    private function applyMatchSourceFilter($query, string $source): void
+    /**
+     * Split document numbers into [found in replication, found only in the old base] (old base skipped when !$withOld).
+     */
+    private function matchKeySets(array $keys, bool $withOld = true): array
     {
-        $keys = $query->clone()->reorder()
-            ->select(['ps.pi_number', 'ps.fi_number', 'ps.so_number', 'ps.di_number', 'ps.product_details'])
-            ->get()
-            ->flatMap(fn ($r) => $this->rowKeys($r))
-            ->unique()->values()->all();
-
         $repKeys = $this->existingKeys($this->soHead(), $keys, ['pino', 'dino', 'sono', 'sino', 'shno', 'dtno']);
         $oldKeys = [];
-        if ($source !== 'replication') {
+        if ($withOld) {
             $rest = array_flip(array_diff($keys, $repKeys));
             foreach ($this->oldBaseRows(array_keys($rest), ['sono', 'pino', 'dino']) as $row) {
                 foreach (['sono', 'pino', 'dino'] as $c) {
@@ -307,6 +304,18 @@ class LineSoReplicationController extends Controller
             }
             $oldKeys = array_keys($oldKeys);
         }
+        return [$repKeys, $oldKeys];
+    }
+
+    private function applyMatchSourceFilter($query, string $source): void
+    {
+        $keys = $query->clone()->reorder()
+            ->select(['ps.pi_number', 'ps.fi_number', 'ps.so_number', 'ps.di_number', 'ps.product_details'])
+            ->get()
+            ->flatMap(fn ($r) => $this->rowKeys($r))
+            ->unique()->values()->all();
+
+        [$repKeys, $oldKeys] = $this->matchKeySets($keys, $source !== 'replication');
 
         $rowKeys = self::ROW_KEYS_SQL;
         $inRep = "{$rowKeys} && ?::text[]";
@@ -384,6 +393,135 @@ class LineSoReplicationController extends Controller
             'weight_kg'         => (float) ($result->weight_kg ?? 0),
             'diff'              => $serviceFee - $transport - $specialZoneForDiff,
             'total_count'       => (int) ($result->total_count ?? 0),
+        ]);
+    }
+
+    /**
+     * "อ้างอิง": where every part of the filtered rows comes from —
+     * service files (LINE), Postone shipments / export files, the document number used, and the ISCODE base matched.
+     */
+    public function sources(Request $request): JsonResponse
+    {
+        $rows = $this->buildQuery($request)->reorder()
+            ->select([
+                'thpa.barcode', 'thpa.parent_file_id', 'thpa.source_file', 'thpa.service_fee', 'thpa.deposit_datetime',
+                'ps.tracking_no', 'ps.pi_number', 'ps.fi_number', 'ps.so_number', 'ps.di_number', 'ps.product_details',
+                'ps.last_export_file_id', 'pat.name as account_type_name',
+            ])
+            ->limit(50000)
+            ->get();
+
+        $keysByRow = $rows->map(fn ($r) => $this->rowKeys($r))->all();
+        [$repKeys, $oldKeys] = $this->matchKeySets(array_values(array_unique(array_merge(...($keysByRow ?: [[]])))));
+        $repSet = array_flip($repKeys);
+        $oldSet = array_flip($oldKeys);
+
+        $emptyMatch = ['replication' => 0, 'old' => 0, 'none' => 0];
+        $match = $emptyMatch;
+        $files = [];
+        $exports = [];
+        $accountTypes = [];
+        $docKeys = ['pi_number' => 0, 'fi_number' => 0, 'so_number' => 0, 'di_number' => 0, 'product_details' => 0, 'none' => 0];
+        $inPostone = 0;
+        $fee = 0.0;
+
+        foreach ($rows as $i => $r) {
+            $keys = $keysByRow[$i];
+            $src = 'none';
+            foreach ($keys as $k) {
+                if (isset($repSet[$k])) { $src = 'replication'; break; }
+                if (isset($oldSet[$k])) { $src = 'old'; }
+            }
+            $match[$src]++;
+            $rowFee = (float) $r->service_fee;
+            $fee += $rowFee;
+
+            // service file (+ sub-file inside a zip)
+            $fid = $r->parent_file_id ?? 0;
+            $files[$fid] ??= ['file_id' => $r->parent_file_id, 'rows' => 0, 'fee' => 0.0, 'date_min' => null, 'date_max' => null, 'match' => $emptyMatch, 'sub_files' => []];
+            $f = &$files[$fid];
+            $f['rows']++;
+            $f['fee'] += $rowFee;
+            $f['match'][$src]++;
+            $day = preg_match('/^\d{4}-\d{2}-\d{2}/', (string) $r->deposit_datetime) ? substr($r->deposit_datetime, 0, 10) : null;
+            if ($day) {
+                $f['date_min'] = $f['date_min'] === null || $day < $f['date_min'] ? $day : $f['date_min'];
+                $f['date_max'] = $f['date_max'] === null || $day > $f['date_max'] ? $day : $f['date_max'];
+            }
+            $sub = (string) ($r->source_file ?? '');
+            $f['sub_files'][$sub] ??= ['name' => $sub ?: null, 'rows' => 0, 'fee' => 0.0];
+            $f['sub_files'][$sub]['rows']++;
+            $f['sub_files'][$sub]['fee'] += $rowFee;
+            unset($f);
+
+            // Postone shipment / export file
+            if ($r->tracking_no !== null) {
+                $inPostone++;
+                $eid = $r->last_export_file_id ?? 0;
+                $exports[$eid] ??= ['export_file_id' => $r->last_export_file_id, 'rows' => 0];
+                $exports[$eid]['rows']++;
+                $at = $r->account_type_name ?? '';
+                $accountTypes[$at] = ($accountTypes[$at] ?? 0) + 1;
+            }
+
+            // which column the document number came from
+            $docKeys[match (true) {
+                filled($r->pi_number) => 'pi_number',
+                filled($r->fi_number) => 'fi_number',
+                filled($r->so_number) => 'so_number',
+                filled($r->di_number) => 'di_number',
+                preg_match(self::DOC_NO_REGEX, (string) $r->product_details) === 1 => 'product_details',
+                default => 'none',
+            }]++;
+        }
+
+        $fileInfo = DB::connection('n8n')->table('line_group_files')
+            ->whereIn('id', array_filter(array_keys($files)))
+            ->get(['id', 'original_file_name', 'source_type', 'imported_by', 'created_at', 'is_active', 'deposit_date', 'deposit_date_note'])
+            ->keyBy('id');
+        $files = collect($files)->map(function ($f) use ($fileInfo) {
+            $info = $fileInfo->get($f['file_id']);
+            $f['file_name'] = $info->original_file_name ?? null;
+            $f['source_type'] = $info->source_type ?? null;
+            $f['imported_by'] = $info->imported_by ?? null;
+            $f['created_at'] = $info->created_at ?? null;
+            $f['deposit_date'] = $info->deposit_date ?? null;
+            $f['deposit_date_note'] = $info->deposit_date_note ?? null;
+            $subs = array_values($f['sub_files']);
+            usort($subs, fn ($a, $b) => strnatcasecmp((string) $a['name'], (string) $b['name']));
+            // a direct (non-zip) file has a single sub-file named like itself — not worth listing
+            $f['sub_files'] = count($subs) === 1 && ($subs[0]['name'] === null || $subs[0]['name'] === $f['file_name']) ? [] : $subs;
+            return $f;
+        })->sortByDesc('created_at')->values();
+
+        $exportInfo = DB::connection('n8n')->table('postone_export_files')
+            ->whereIn('id', array_filter(array_keys($exports)))
+            ->get(['id', 'file_name', 's3_url', 'account_name', 'row_count', 'created_at'])
+            ->keyBy('id');
+        $exports = collect($exports)->map(function ($e) use ($exportInfo) {
+            $info = $exportInfo->get($e['export_file_id']);
+            return $e + [
+                'file_name' => $info?->file_name ?: ($info?->s3_url ? basename(parse_url($info->s3_url, PHP_URL_PATH)) : null),
+                's3_url' => $info->s3_url ?? null,
+                'account_name' => $info->account_name ?? null,
+                'file_rows' => $info->row_count ?? null,
+                'created_at' => $info->created_at ?? null,
+            ];
+        })->sortByDesc('rows')->values();
+
+        return response()->json([
+            'total' => $rows->count(),
+            'truncated' => $rows->count() >= 50000,
+            'service_fee' => $fee,
+            'match' => $match,
+            'files' => $files,
+            'postone' => [
+                'in_postone' => $inPostone,
+                'not_in_postone' => $rows->count() - $inPostone,
+                'export_files' => $exports,
+                'account_types' => collect($accountTypes)->map(fn ($n, $name) => ['name' => $name ?: null, 'rows' => $n])->sortByDesc('rows')->values(),
+            ],
+            'doc_keys' => $docKeys,
         ]);
     }
 
@@ -480,6 +618,11 @@ class LineSoReplicationController extends Controller
                 'ps.product_details',
                 'spz.rate as special_zone_rate',
                 'pat.name as account_type_name',
+                'thpa.parent_file_id',
+                'thpa.source_file',
+                'lgf.original_file_name as parent_file_name',
+                'ps.last_export_file_id',
+                DB::raw("COALESCE(pef.file_name, regexp_replace(pef.s3_url, '^.*/', '')) as export_file_name"),
                 DB::raw(self::EFF_PI . ' as eff_pi'),
                 DB::raw(self::EFF_DI . ' as eff_di'),
                 DB::raw("
@@ -509,6 +652,7 @@ class LineSoReplicationController extends Controller
             ->leftJoin('special_postal_zones as spz', 'spz.office_name', '=', 'thpa.destination_name')
             ->leftJoin('postone_account_types as pat', 'pat.id', '=', 'ps.account_type_id')
             ->leftJoin('line_group_files as lgf', 'lgf.id', '=', 'thpa.parent_file_id')
+            ->leftJoin('postone_export_files as pef', 'pef.id', '=', 'ps.last_export_file_id')
             ->leftJoin(DB::raw("(VALUES {$pdValues}) as pd(doc, pino, dino)"), 'pd.doc', '=', DB::raw('(' . self::PDOC_SQL . ')'))
             ->addBinding($pdBindings, 'join')
             ->where(function ($q) {
@@ -553,6 +697,13 @@ class LineSoReplicationController extends Controller
 
         if ($request->filled('date_to')) {
             $query->whereRaw("CASE WHEN thpa.deposit_datetime ~ '^\d{4}-\d{2}-\d{2}' THEN thpa.deposit_datetime::date <= ? ELSE false END", [$request->date_to]);
+        }
+
+        if ($request->filled('file_id')) {
+            $query->where('thpa.parent_file_id', $request->integer('file_id'));
+            if ($request->filled('source_file')) {
+                $query->where('thpa.source_file', $request->string('source_file')->toString());
+            }
         }
 
         if ($request->boolean('no_pi_number')) {
@@ -1072,7 +1223,7 @@ class LineSoReplicationController extends Controller
                 'SoNo'          => $so?->sono,
                 'PINo'          => $so?->pino,
                 'DINo'          => $so?->dino,
-                'DTNo'          => $so?->dtno,
+                'DTNo'          => $so->dtno ?? null, // old base (ct_so_head) has no dtno
                 'PONo'          => $so?->pono,
                 'CustID'        => $so?->custid,
                 'CustName'      => $so?->custname,
