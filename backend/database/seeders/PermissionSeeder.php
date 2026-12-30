@@ -39,6 +39,7 @@ class PermissionSeeder extends Seeder
             'lazada-promotion'         => ['view'],
             'lazada-promotion-files'   => ['view'],
             'lazada-invoices'          => ['view'],
+            'lazada-orders'            => ['view'],   // รายงานคำสั่งซื้อ (n8n: Lazada Export Orders (Cookies))
 
             // === E-Commerce — TikTok ===
             'tiktok-shops'        => ['view', 'create', 'edit', 'delete'],

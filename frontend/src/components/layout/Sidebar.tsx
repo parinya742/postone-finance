@@ -122,6 +122,9 @@ const ecommercePlatforms: Record<EcommercePlatform, { label: string; short: stri
       { href: '/admin/lazada/sessions', label: 'จัดการเซสชั่น', icon: Cookie, permission: 'lazada-sessions.view', exact: false },
       { href: '/admin/lazada/session-logs', label: 'Capture Logs', icon: HistoryIcon, permission: 'lazada-sessions.view', exact: false },
 
+      { sectionLabel: 'คำสั่งซื้อ' },
+      { href: '/admin/lazada/orders', label: 'รายงานคำสั่งซื้อ', icon: ShoppingBag, permission: 'lazada-orders.view', exact: false },
+
       { sectionLabel: 'รายการรายรับ (การเงิน)' },
       { href: '/admin/lazada/transactions', label: 'รายการธุรกรรม', icon: Receipt, permission: 'lazada-transactions.view', exact: false },
       { href: '/admin/lazada/transactions-work', label: 'จัดการธุรกรรม', icon: Receipt, permission: 'lazada-transactions-work.view', exact: true },

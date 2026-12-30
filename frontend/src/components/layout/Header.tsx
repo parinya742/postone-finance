@@ -61,6 +61,7 @@ const pageTitles: Record<string, string> = {
   '/admin/lazada/transactions-work/history': 'Lazada — ประวัติการจัดการธุรกรรม',
   '/admin/lazada/files': 'Lazada — ไฟล์ส่งออก',
   '/admin/lazada/invoices': 'Lazada — ใบแจ้งหนี้',
+  '/admin/lazada/orders': 'Lazada — รายงานคำสั่งซื้อ',
 
   '/admin/tiktok/shops': 'TikTok — จัดการร้านค้า',
   '/admin/tiktok/transactions': 'TikTok — รายการธุรกรรม',
