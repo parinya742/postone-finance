@@ -469,6 +469,97 @@ export interface LazadaShop {
   updated_at: string | null
 }
 
+// รายงานคำสั่งซื้อ Lazada (n8n: Lazada Export Orders (Cookies)) — one row per order item
+type Money = string | number | null
+
+export interface LazadaOrder {
+  id: number
+  file_id: number | null
+  short_code: string | null
+  shop_name: string | null
+  seller_id: string | null
+  order_item_id: string | null
+  order_number: string | null
+  order_type: string | null
+  delivery_type: string | null
+  guarantee: string | null
+  seller_sku: string | null
+  lazada_sku: string | null
+  item_name: string | null
+  variation: string | null
+  status: string | null
+  create_time: string | null
+  update_time: string | null
+  rts_sla: string | null
+  tts_sla: string | null
+  delivered_date: string | null
+  promised_shipping_time: string | null
+  pay_method: string | null
+  paid_price: Money
+  unit_price: Money
+  seller_discount_total: Money
+  platform_discount_total: Money
+  shipping_fee: Money
+  wallet_credit: Money
+  bundle_discount: Money
+  refund_amount: Money
+  shipping_provider: string | null
+  shipping_provider_type: string | null
+  shipment_type_name: string | null
+  tracking_code: string | null
+  shipping_provider_fm: string | null
+  tracking_code_fm: string | null
+  shipping_city: string | null
+  shipping_post_code: string | null
+  shipping_region: string | null
+  shipping_country: string | null
+  invoice_required: string | null
+  invoice_number: string | null
+  premium: string | null
+  semi_managed: string | null
+  fulfillment_required: string | null
+  bundle_id: string | null
+  buyer_failed_delivery_reason: string | null
+  seller_note: string | null
+  synced_at: string | null
+  file_name: string | null
+  file_url: string | null
+  file_start_date: string | null
+  file_end_date: string | null
+}
+
+export interface LazadaOrderSummary {
+  line_count: number
+  order_count: number
+  unit_price: Money
+  paid_price: Money
+  shipping_fee: Money
+  seller_discount: Money
+  platform_discount: Money
+  refund_amount: Money
+}
+
+export interface LazadaOrderFile {
+  id: number
+  shop_name: string | null
+  short_code: string | null
+  seller_id: string | null
+  task_id: number | null
+  start_date: string | null
+  end_date: string | null
+  lazada_file_url: string | null
+  file_name: string | null
+  s3_url: string | null
+  order_line_count: number | null
+  row_count: number | null
+  order_count: number | null
+  stored_line_count: number
+  status: string | null
+  error_msg: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
 export interface LazadaTransaction {
   id: number
   shop_name: string
