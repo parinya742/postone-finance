@@ -7,7 +7,7 @@ import {
   LayoutDashboard, Users, ShieldCheck, KeyRound,
   Settings, ChevronRight, X, PanelLeftClose, PanelLeftOpen,
   Tag, Activity, Package, FileArchive, FileText, Truck, GitMerge, Database, BarChart2, MapPin, PackageCheck, FileDown, Image,
-  Store, Receipt, FileSpreadsheet, ShoppingCart, LayoutGrid, ShoppingBag, Wallet, FolderOpen, Cookie, Megaphone, Warehouse,
+  Store, Receipt, FileSpreadsheet, ShoppingCart, LayoutGrid, ShoppingBag, Wallet, FolderOpen, Cookie, Megaphone, TrendingUp, Warehouse,
   BadgePercent, Banknote, BarChart3, Mail, Ticket, Newspaper, Undo2, Boxes,
   History as HistoryIcon, Layers, MessageSquare, MessageSquareWarning, UsersRound, Radio, ClipboardList,
 } from 'lucide-react'
@@ -134,6 +134,7 @@ const ecommercePlatforms: Record<EcommercePlatform, { label: string; short: stri
       { sectionLabel: 'เครื่องมือโปรโมทสินค้า' },
       { href: '/admin/lazada/promotion', label: 'รายการโปรโมทสินค้า', icon: Megaphone, permission: 'lazada-promotion.view', exact: true },
       { href: '/admin/lazada/promotion-files', label: 'ไฟล์โปรโมทสินค้า', icon: FolderOpen, permission: 'lazada-promotion-files.view', exact: false },
+      { href: '/admin/lazada/ads', label: 'รายการ Ads', icon: TrendingUp, permission: 'lazada-ads.view', exact: false },
 
       { sectionLabel: 'รายการใบแจ้งหนี้' },
       { href: '/admin/lazada/invoices', label: 'ใบแจ้งหนี้', icon: FileText, permission: 'lazada-invoices.view', exact: false },

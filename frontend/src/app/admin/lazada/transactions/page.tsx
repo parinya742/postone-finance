@@ -4,7 +4,7 @@ import api from '@/lib/api'
 import { LazadaTransaction, LazadaShop, PaginatedResponse } from '@/lib/types'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState, useMemo, useRef, useEffect } from 'react'
-import { Search, Download, ChevronDown, ChevronUp, X, Columns3 } from 'lucide-react'
+import { Search, Download, ChevronDown, ChevronUp, X, Columns3, Workflow } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import * as XLSX from 'xlsx'
 import type { ColDef, ICellRendererParams } from 'ag-grid-community'
@@ -208,6 +208,10 @@ export default function LazadaTransactionsPage() {
         <div>
           <p className="text-[10px] text-[#6A6D70] uppercase tracking-wide">Lazada / รายการธุรกรรม</p>
           <h1 className="text-sm font-semibold text-[#32363A] leading-tight">รายการธุรกรรม Lazada</h1>
+          <p className="text-[11px] text-[#A9AEB3] mt-0.5 flex items-center gap-1">
+            <Workflow className="w-3 h-3" />
+            ข้อมูลมาจาก n8n: Lazada Statement: Finance (Cookies) - With Retry Logic
+          </p>
         </div>
         <button
           onClick={handleExport}
