@@ -366,6 +366,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::middleware('permission:shopee-ads.view')->group(function () {
         Route::get('/shopee/ads-files', [ShopeeAdsController::class, 'index']);
         Route::get('/shopee/ads-files/{fileId}/transactions', [ShopeeAdsController::class, 'transactions']);
+        Route::get('/shopee/ads-files/{fileId}/download', [ShopeeAdsController::class, 'download']);
         Route::get('/shopee/ads-transactions', [ShopeeAdsController::class, 'allTransactions']);
     });
 

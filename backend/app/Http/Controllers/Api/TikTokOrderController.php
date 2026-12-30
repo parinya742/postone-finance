@@ -116,6 +116,27 @@ class TikTokOrderController extends Controller
             $q->where('f.shop_code', $request->shop_code);
         }
 
-        return response()->json($q->paginate($request->integer('per_page', 20)));
+        // ไฟล์เป็นช่วงวันที่ (range_from–range_to) → แสดงไฟล์ที่ช่วงวันที่ "ทับซ้อน" กับช่วงที่เลือก
+        if ($start = $this->dateParam($request, 'start_date')) {
+            $q->where('f.range_to', '>=', $start);
+        }
+        if ($end = $this->dateParam($request, 'end_date')) {
+            $q->where('f.range_from', '<=', $end);
+        }
+
+        $perPage = max(1, min(200, $request->integer('per_page', 20)));
+
+        return response()->json($q->paginate($perPage));
+    }
+
+    /** Y-m-d ที่ถูกต้องเท่านั้น (กัน Postgres cast error จากค่าวันที่ผิดรูปแบบ) */
+    private function dateParam(Request $request, string $key): ?string
+    {
+        $v = (string) $request->query($key, '');
+        if (! preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v, $m) || ! checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
+            return null;
+        }
+
+        return $v;
     }
 }

@@ -13,6 +13,7 @@ import {
   ExternalLink,
   ChevronDown,
   ChevronRight,
+  Workflow,
 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 
@@ -180,6 +181,10 @@ export default function ShopeeEtaxPage() {
         </div>
         <p className="text-slate-500 text-sm mt-1">
           ทั้งหมด {data?.total?.toLocaleString('th-TH') ?? 0} ไฟล์
+        </p>
+        <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1">
+          <Workflow className="w-3 h-3" />
+          ข้อมูลมาจาก n8n: Shopee: e-Tax Invoices (Playwright → S3 → DB)
         </p>
       </div>
 

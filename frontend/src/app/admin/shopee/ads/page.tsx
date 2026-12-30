@@ -14,6 +14,8 @@ import {
   ExternalLink,
   ChevronDown,
   ChevronRight,
+  Loader2,
+  Workflow,
 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 
@@ -39,6 +41,19 @@ function fmtAmount(n: string | number | null) {
   const num = typeof n === 'string' ? parseFloat(n) : n
   if (Number.isNaN(num)) return '—'
   return num.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+// ดาวน์โหลดผ่าน backend (เติม UTF-8 BOM ให้ Excel อ่านภาษาไทยถูก) แทนลิงก์ S3 ตรงที่ไม่มี BOM
+async function downloadAdsFile(file: ShopeeAdsBillingFile) {
+  const res = await api.get(`/shopee/ads-files/${file.id}/download`, { responseType: 'blob' })
+  const url = URL.createObjectURL(res.data as Blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = file.file_name ?? `ads_billing_${file.id}.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 // ---- Transactions panel (inline expanded row) ----
@@ -120,6 +135,18 @@ export default function ShopeeAdsPage() {
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
   const [expandedFileId, setExpandedFileId] = useState<number | null>(null)
+  const [downloadingId, setDownloadingId] = useState<number | null>(null)
+
+  const handleDownload = async (file: ShopeeAdsBillingFile) => {
+    setDownloadingId(file.id)
+    try {
+      await downloadAdsFile(file)
+    } catch {
+      alert('ดาวน์โหลดไฟล์ไม่สำเร็จ')
+    } finally {
+      setDownloadingId(null)
+    }
+  }
 
   const { data: shopsData } = useQuery<PaginatedResponse<ShopeeShop>>({
     queryKey: ['shopee-shops-all'],
@@ -174,6 +201,10 @@ export default function ShopeeAdsPage() {
           </div>
           <p className="text-slate-500 text-sm mt-1">
             ทั้งหมด {data?.total?.toLocaleString('th-TH') ?? 0} ไฟล์
+          </p>
+          <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1">
+            <Workflow className="w-3 h-3" />
+            ข้อมูลมาจาก n8n: Shopee: Ads Billing (Playwright → S3 → DB)
           </p>
         </div>
 
@@ -309,15 +340,17 @@ export default function ShopeeAdsPage() {
                       <td className="px-4 py-3 text-xs text-slate-400 whitespace-nowrap">{fmtDateTime(item.created_at)}</td>
                       <td className="px-4 py-3">
                         {item.s3_url && (
-                          <a
-                            href={item.s3_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-1.5 text-slate-400 hover:text-orange-500 hover:bg-orange-50 rounded transition-colors inline-flex"
+                          <button
+                            type="button"
+                            onClick={() => handleDownload(item)}
+                            disabled={downloadingId === item.id}
+                            className="p-1.5 text-slate-400 hover:text-orange-500 hover:bg-orange-50 rounded transition-colors inline-flex disabled:opacity-50"
                             title="ดาวน์โหลดไฟล์ต้นฉบับ"
                           >
-                            <ExternalLink className="w-4 h-4" />
-                          </a>
+                            {downloadingId === item.id
+                              ? <Loader2 className="w-4 h-4 animate-spin" />
+                              : <ExternalLink className="w-4 h-4" />}
+                          </button>
                         )}
                       </td>
                     </tr>,

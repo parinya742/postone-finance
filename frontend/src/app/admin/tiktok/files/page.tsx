@@ -4,7 +4,7 @@ import api from '@/lib/api'
 import { TikTokTransactionFile, TikTokShop, PaginatedResponse } from '@/lib/types'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Search, Lock, FileSpreadsheet, ExternalLink, CheckCircle2 } from 'lucide-react'
+import { Search, Lock, FileSpreadsheet, ExternalLink, CheckCircle2, Workflow } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import type { ColDef, ICellRendererParams } from 'ag-grid-community'
 import DataGrid from '@/components/ui/DataGrid'
@@ -143,6 +143,10 @@ export default function TikTokFilesPage() {
         </div>
         <p className="text-slate-500 text-sm mt-1">
           ทั้งหมด {data?.total ?? 0} ไฟล์
+        </p>
+        <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1">
+          <Workflow className="w-3 h-3" />
+          ข้อมูลมาจาก n8n: Tiktok: Finance_Transactions
         </p>
       </div>
 
