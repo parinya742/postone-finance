@@ -4,7 +4,7 @@ import api from '@/lib/api'
 import { ShopeeOrderItem, ShopeeShop, PaginatedResponse } from '@/lib/types'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Search, Lock, ShoppingBag, ExternalLink } from 'lucide-react'
+import { Search, Lock, ShoppingBag, ExternalLink, Workflow } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import type { ColDef, ICellRendererParams } from 'ag-grid-community'
 import DataGrid from '@/components/ui/DataGrid'
@@ -160,6 +160,10 @@ export default function ShopeeOrdersPage() {
         </div>
         <p className="text-slate-500 text-sm mt-1">
           ทั้งหมด {data?.total?.toLocaleString('th-TH') ?? 0} รายการ
+        </p>
+        <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1">
+          <Workflow className="w-3 h-3" />
+          ข้อมูลมาจาก n8n: Shopee: Finance Order Report (Cookies + Full Extract) [validated]
         </p>
       </div>
 

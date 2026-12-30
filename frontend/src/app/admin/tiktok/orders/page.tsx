@@ -5,7 +5,7 @@ import { TikTokOrderLine, TikTokShop, PaginatedResponse } from '@/lib/types'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { Suspense, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
-import { Search, Lock, ShoppingBag, ExternalLink, X } from 'lucide-react'
+import { Search, Lock, ShoppingBag, ExternalLink, X, Workflow } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import type { ColDef, ICellRendererParams } from 'ag-grid-community'
 import DataGrid from '@/components/ui/DataGrid'
@@ -305,6 +305,10 @@ function TikTokOrdersContent() {
         </div>
         <p className="text-slate-500 text-sm mt-1">
           ทั้งหมด {data?.total?.toLocaleString('th-TH') ?? 0} รายการ (แยกตามสินค้า)
+        </p>
+        <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1">
+          <Workflow className="w-3 h-3" />
+          ข้อมูลมาจาก n8n: TikTok Orders Export (Scraping)
         </p>
       </div>
 

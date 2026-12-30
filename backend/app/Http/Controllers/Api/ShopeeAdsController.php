@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\AuditLog;
+use App\Services\PdfExtractor;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -36,15 +38,57 @@ class ShopeeAdsController extends Controller
             $q->where('stt.shop_name', $request->shop_name);
         }
 
-        if ($request->filled('start_date')) {
-            $q->whereDate('sab.range_from', '>=', $request->start_date);
+        // ไฟล์บิลเป็นช่วงสัปดาห์ (range_from–range_to) → แสดงไฟล์ที่ช่วงวันที่ "ทับซ้อน" กับช่วงที่เลือก
+        // (เดิมบังคับให้ไฟล์อยู่ในช่วงทั้งก้อน ทำให้เลือกวันกลางสัปดาห์แล้วไม่พบไฟล์)
+        if ($start = $this->dateParam($request, 'start_date')) {
+            $q->where('sab.range_to', '>=', $start);
         }
 
-        if ($request->filled('end_date')) {
-            $q->whereDate('sab.range_to', '<=', $request->end_date);
+        if ($end = $this->dateParam($request, 'end_date')) {
+            $q->where('sab.range_from', '<=', $end);
         }
 
-        return response()->json($q->paginate($request->integer('per_page', 20)));
+        $perPage = max(1, min(200, $request->integer('per_page', 20)));
+
+        return response()->json($q->paginate($perPage));
+    }
+
+    /**
+     * GET /shopee/ads-files/{fileId}/download — ไฟล์ CSV ต้นฉบับจาก S3 พร้อม UTF-8 BOM
+     * ไฟล์จาก Shopee เป็น UTF-8 ไม่มี BOM → Excel เปิดเป็น ANSI แล้วภาษาไทยเพี้ยน จึงเติม BOM ก่อนส่งให้ดาวน์โหลด
+     */
+    public function download(int $fileId)
+    {
+        $file = DB::connection('n8n')->table('shopee_ads_billing_file')
+            ->where('id', $fileId)
+            ->first(['id', 'file_name', 's3_bucket', 's3_key']);
+
+        if (! $file || ! $file->s3_key) {
+            return response()->json(['message' => 'ไม่พบไฟล์'], 404);
+        }
+
+        try {
+            $content = PdfExtractor::disk($file->s3_bucket)->get($file->s3_key);
+        } catch (\Throwable $e) {
+            $content = null;
+        }
+        if ($content === null) {
+            return response()->json(['message' => 'ดาวน์โหลดไฟล์จาก S3 ไม่สำเร็จ'], 502);
+        }
+
+        $bom = "\xEF\xBB\xBF";
+        if (! str_starts_with($content, $bom)) {
+            $content = $bom . $content;
+        }
+
+        $name = $file->file_name ?: basename($file->s3_key);
+
+        AuditLog::record('download', 'shopee_ads_billing_file', $file->id, $name, ['s3_key' => $file->s3_key]);
+
+        return response($content, 200, [
+            'Content-Type'        => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="' . addcslashes($name, '"\\') . '"',
+        ]);
     }
 
     public function transactions(Request $request, int $fileId): JsonResponse
@@ -97,14 +141,27 @@ class ShopeeAdsController extends Controller
             $q->where('stt.shop_name', $request->shop_name);
         }
 
-        if ($request->filled('start_date')) {
-            $q->whereDate('sat.txn_date', '>=', $request->start_date);
+        if ($start = $this->dateParam($request, 'start_date')) {
+            $q->where('sat.txn_date', '>=', $start);
         }
 
-        if ($request->filled('end_date')) {
-            $q->whereDate('sat.txn_date', '<=', $request->end_date);
+        if ($end = $this->dateParam($request, 'end_date')) {
+            $q->where('sat.txn_date', '<=', $end);
         }
 
-        return response()->json($q->paginate($request->integer('per_page', 50)));
+        $perPage = max(1, min(50000, $request->integer('per_page', 50)));
+
+        return response()->json($q->paginate($perPage));
+    }
+
+    /** Y-m-d ที่ถูกต้องเท่านั้น (กัน Postgres cast error จากค่าวันที่ผิดรูปแบบ) */
+    private function dateParam(Request $request, string $key): ?string
+    {
+        $v = (string) $request->query($key, '');
+        if (! preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v, $m) || ! checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
+            return null;
+        }
+
+        return $v;
     }
 }

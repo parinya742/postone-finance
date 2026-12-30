@@ -4,7 +4,7 @@ import api from '@/lib/api'
 import { TikTokTransaction, TikTokShop, PaginatedResponse } from '@/lib/types'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Search, Lock, Receipt, ExternalLink, Download } from 'lucide-react'
+import { Search, Lock, Receipt, ExternalLink, Download, Workflow } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import * as XLSX from 'xlsx'
 import type { ColDef, ICellRendererParams } from 'ag-grid-community'
@@ -357,6 +357,10 @@ export default function TikTokTransactionsPage() {
           </div>
           <p className="text-slate-500 text-sm mt-1">
             ทั้งหมด {data?.total?.toLocaleString('th-TH') ?? 0} รายการ
+          </p>
+          <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1">
+            <Workflow className="w-3 h-3" />
+            ข้อมูลมาจาก n8n: Tiktok: Finance_Transactions
           </p>
         </div>
 
