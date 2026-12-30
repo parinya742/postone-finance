@@ -560,6 +560,57 @@ export interface LazadaOrderFile {
   updated_at: string | null
 }
 
+// รายการ Ads Lazada — ad wallet transactions (amount < 0 = charge, > 0 = top-up / voucher)
+export interface LazadaAdsTransaction {
+  id: number
+  file_id: number | null
+  short_code: string | null
+  shop_name: string | null
+  seller_id: string | null
+  member_id: string | null
+  transaction_id: string | null
+  deal_time: string | null
+  wallet_type: string | null
+  segmentation: string | null
+  category: string | null
+  sub_category: string | null
+  sub_category_id: number | null
+  capital_flow: number | null
+  capital_channel: string | null
+  amount: Money
+  currency: string | null
+  status: string | null
+  action: string | null
+  voucher_name: string | null
+  voucher_id: string | null
+  synced_at: string | null
+  detail: Record<string, string | null> | null
+  file_name: string | null
+  file_url: string | null
+}
+
+export interface LazadaAdsBreakdown { name: string | null; tx_count: number; amount: Money }
+
+export interface LazadaAdsSummary { tx_count: number; charged: Money; received: Money; net: Money }
+
+export interface LazadaAdsFile {
+  id: number
+  shop_name: string | null
+  short_code: string | null
+  seller_id: string | null
+  start_date: string | null
+  end_date: string | null
+  file_name: string | null
+  s3_url: string | null
+  row_count: number | null
+  stored_row_count: number
+  charged: Money
+  status: string | null
+  error_msg: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
 export interface LazadaTransaction {
   id: number
   shop_name: string

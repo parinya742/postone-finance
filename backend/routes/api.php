@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\LazadaSvcController;
 use App\Http\Controllers\Api\LazadaTransactionController;
 use App\Http\Controllers\Api\LazadaTransactionFileController;
 use App\Http\Controllers\Api\LazadaOrderController;
+use App\Http\Controllers\Api\LazadaAdsController;
 use App\Http\Controllers\Api\LazadaTransactionWorkController;
 use App\Http\Controllers\Api\MasterBankController;
 use App\Http\Controllers\Api\LineGroupExtractedFileController;
@@ -248,6 +249,11 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/lazada/orders', [LazadaOrderController::class, 'index']);
         Route::get('/lazada/order-options', [LazadaOrderController::class, 'options']);
         Route::get('/lazada/order-files', [LazadaOrderController::class, 'files']);
+    });
+    Route::middleware('permission:lazada-ads.view')->group(function () {
+        Route::get('/lazada/ads', [LazadaAdsController::class, 'index']);
+        Route::get('/lazada/ads-options', [LazadaAdsController::class, 'options']);
+        Route::get('/lazada/ads-files', [LazadaAdsController::class, 'files']);
     });
     Route::middleware('permission:lazada-promotion.view')->group(function () {
         Route::get('/lazada/svc-transactions', [LazadaSvcController::class, 'index']);
